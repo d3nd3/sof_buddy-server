@@ -74,6 +74,12 @@ bool EngineReady() {
         g_engine.cursize = nullptr;
         return false;
     }
+    unsigned char* data = *g_engine.data;
+    if (!IsSafeMemoryBlock(data, static_cast<std::size_t>(*g_engine.maxsize))) {
+        PrintOut(PRINT_BAD, "[cbuf_insert] cmd_text.data is not readable - delegating every call\n");
+        g_engine.cursize = nullptr;
+        return false;
+    }
     return true;
 }
 

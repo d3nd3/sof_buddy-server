@@ -80,6 +80,8 @@ OutputCvar g_outSaved;
 void* g_cvEnabled = nullptr;
 void* g_cvSpinMs  = nullptr;
 void* g_cvSettle  = nullptr;
+void* g_cvFixedtime = nullptr;
+void* g_cvTimescale = nullptr;
 
 }  // namespace
 
@@ -92,6 +94,10 @@ void InitCvars() {
         g_cvSpinMs = Buddy_GetEngineCvar("_sofbuddy_tickpace_spin_ms", "2", kCvarFlagArchive, nullptr);
     if (!g_cvSettle)
         g_cvSettle = Buddy_GetEngineCvar("_sofbuddy_tickpace_settle", "1", kCvarFlagArchive, nullptr);
+    if (!g_cvFixedtime)
+        g_cvFixedtime = Buddy_GetEngineCvar("fixedtime", "0", 0, nullptr);
+    if (!g_cvTimescale)
+        g_cvTimescale = Buddy_GetEngineCvar("timescale", "1", 0, nullptr);
     CpuOpt_MasterCvar();
     CpuOpt_StrictCvar();
 }
@@ -112,7 +118,13 @@ Config ReadConfig() {
     c.spinMs    = Buddy_ReadCvarValue(g_cvSpinMs, 2.0f);
     if (!(c.spinMs > 0.0f)) c.spinMs = 0.0f;
     if (c.spinMs > 20.0f)   c.spinMs = 20.0f;
-    c.settle    = c.enabled && Buddy_ReadCvarValue(g_cvSettle, 1.0f) != 0.0f;
+    // fixedtime/timescale fold the SV_Frame msec after Qcommon_frame's raw
+    // argument. Settle credit is an absolute millisecond correction, so it
+    // cannot be mixed into that folded value; leave settle off in those modes.
+    const bool fixedTime = Buddy_ReadCvarValue(g_cvFixedtime, 0.0f) != 0.0f;
+    const float timescale = Buddy_ReadCvarValue(g_cvTimescale, 1.0f);
+    c.settle    = c.enabled && !fixedTime && timescale == 1.0f &&
+                  Buddy_ReadCvarValue(g_cvSettle, 1.0f) != 0.0f;
     c.dedicated = IsDedicated();
     return c;
 }

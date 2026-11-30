@@ -24,6 +24,8 @@ namespace cmdcost {
 
 constexpr int kNeed = 4;
 constexpr int kMaxWrap = 384;
+constexpr int kNameMax = 127;
+constexpr unsigned kMaxListWalk = 1u << 20;
 constexpr unsigned kRvaCmdFunctions = 0x241840;
 constexpr unsigned kRvaCmdArgv      = 0x23F2E0;
 constexpr unsigned kRvaTokenize     = 0x18FC0;  // TokenizeString @0x20018FC0
@@ -71,9 +73,10 @@ struct Slot {
 };
 
 struct Wrap {
-    char name[32] = {};
+    char name[kNameMax + 1] = {};
     CmdFn orig = nullptr;
     void* node = nullptr;
+    bool linked = false;
 };
 
 struct State {
@@ -81,7 +84,7 @@ struct State {
     bool ready = false;
     int depth = 0;
     double start[8] = {};
-    char tok[8][32] = {};
+    char tok[8][kNameMax + 1] = {};
     Slot slot[kCmdCount + 1] = {};
     double maxMs = 0;
     int maxIdx = -1;
@@ -116,7 +119,7 @@ void CopyTok(char* dst, const char* s) {
     while (s && (*s == ' ' || *s == '\t')) ++s;
     int i = 0;
     if (s)
-        while (s[i] && s[i] != ' ' && s[i] != '\t' && s[i] != ';' && s[i] != '\n' && i < 31)
+        while (s[i] && s[i] != ' ' && s[i] != '\t' && s[i] != ';' && s[i] != '\n' && i < kNameMax)
             dst[i] = s[i], ++i;
     if (!i) { dst[0] = '?'; dst[1] = 0; return; }
     dst[i] = 0;
@@ -156,7 +159,7 @@ void Note(const char* tok, double ms) {
 
 float PredictMs(const char* text) {
     if (!g.ready || !text) return 0;
-    char tok[32];
+    char tok[kNameMax + 1];
     CopyTok(tok, text);
     const int i = Find(tok);
     return g.slot[i].n >= kNeed ? static_cast<float>(g.slot[i].ema) : 0.0f;
@@ -265,26 +268,37 @@ void TouchNode(void* node, bool patch) {
     auto* fnp = reinterpret_cast<CmdFn*>(static_cast<char*>(node) + kCmdFuncOfs);
     CmdFn fn = *fnp;
     if (fn == &TimedCmd) {
+        bool recovered = false;
         for (int i = 0; i < g.wraps; ++i) {
             if (g.wrap[i].node == node) {
                 fn = g.wrap[i].orig;
+                recovered = true;
                 break;
             }
         }
+        if (!recovered) return;  // never wrap ourselves
     }
     if (!fn) return;
     const char* name = *reinterpret_cast<char**>(static_cast<char*>(node) + kCmdNameOfs);
     if (!name || !name[0]) return;
+    if (std::strlen(name) > static_cast<std::size_t>(kNameMax)) return;
     if (!std::strncmp(name, "sofbuddy_cmdcost", 16)) return;
     for (int i = 0; i < g.wraps; ++i) {
         if (g.wrap[i].node == node) {
             g.wrap[i].orig = fn;
+            g.wrap[i].linked = true;
             if (patch) *fnp = &TimedCmd;
             return;
         }
         if (!_stricmp(g.wrap[i].name, name)) {
+            // A newer command with the same folded name owns this wrap. The
+            // older duplicate is shadowed by the engine's newest-first scan
+            // and must not steal the wrap (or be patched under the wrong orig).
+            if (g.wrap[i].linked && g.wrap[i].node != node)
+                return;
             g.wrap[i].node = node;
             g.wrap[i].orig = fn;
+            g.wrap[i].linked = true;
             if (patch) *fnp = &TimedCmd;
             return;
         }
@@ -294,22 +308,32 @@ void TouchNode(void* node, bool patch) {
     CopyTok(w.name, name);
     w.orig = fn;
     w.node = node;
+    w.linked = true;
     if (patch) *fnp = &TimedCmd;
 }
 
 void SyncOrigs() {
     BindEngine();
+    for (int i = 0; i < g.wraps; ++i)
+        g.wrap[i].linked = false;
     if (!g.cmdHead || !*g.cmdHead) return;
-    for (void* n = *g.cmdHead; n; n = *reinterpret_cast<void**>(static_cast<char*>(n) + kCmdNextOfs))
+    unsigned walked = 0;
+    for (void* n = *g.cmdHead; n; n = *reinterpret_cast<void**>(static_cast<char*>(n) + kCmdNextOfs)) {
+        if (++walked > kMaxListWalk) break;
         TouchNode(n, false);
+    }
 }
 
 void PatchAll() {
+    bool any = false;
     for (int i = 0; i < g.wraps; ++i) {
-        if (!g.wrap[i].node || !g.wrap[i].orig) continue;
+        // Never touch a node that was unlinked/freed after the last sync: the
+        // engine may have reused or unmapped it.
+        if (!g.wrap[i].linked || !g.wrap[i].node || !g.wrap[i].orig) continue;
         *reinterpret_cast<CmdFn*>(static_cast<char*>(g.wrap[i].node) + kCmdFuncOfs) = &TimedCmd;
+        any = true;
     }
-    g.patched = g.wraps > 0;
+    g.patched = any;
 }
 
 void WrapAll() {
@@ -318,8 +342,11 @@ void WrapAll() {
 }
 
 void UnwrapAll() {
+    // Refresh liveness first. Cmd_RemoveCommand frees nodes; writing a saved
+    // original into one afterwards would corrupt the zone heap.
+    SyncOrigs();
     for (int i = 0; i < g.wraps; ++i) {
-        if (!g.wrap[i].node || !g.wrap[i].orig) continue;
+        if (!g.wrap[i].linked || !g.wrap[i].node || !g.wrap[i].orig) continue;
         *reinterpret_cast<CmdFn*>(static_cast<char*>(g.wrap[i].node) + kCmdFuncOfs) = g.wrap[i].orig;
     }
     g.patched = false;
@@ -496,7 +523,7 @@ const char* SpinLine(const char* n, int slot) {
 }
 
 void Spin(const char* name, int n, int slot) {
-    char nameBuf[32];
+    char nameBuf[kNameMax + 1];
     CopyTok(nameBuf, name ? name : "");
     name = nameBuf;
     SyncOrigs();
@@ -655,8 +682,8 @@ extern "C" void TimedCmd() {
         orig = FindOrig(name);
     }
     if (!orig) {
-        static char last[32];
-        if (std::strncmp(last, name, 31) != 0) {
+        static char last[kNameMax + 1];
+        if (std::strncmp(last, name, kNameMax) != 0) {
             CopyTok(last, name);
             PrintOut(PRINT_BAD, "[cmdcost] TimedCmd miss: %s\n", name);
         }
@@ -749,8 +776,10 @@ void** CmdFunctionsHead() {
 void* FindCmdNode(const char* name) {
     void** head = CmdFunctionsHead();
     if (!head) return nullptr;
+    unsigned walked = 0;
     for (void* node = *head; node;
          node = *reinterpret_cast<void**>(static_cast<char*>(node) + cmdcost::kCmdNextOfs)) {
+        if (++walked > cmdcost::kMaxListWalk) break;
         const char* n = *reinterpret_cast<const char**>(static_cast<char*>(node) + cmdcost::kCmdNameOfs);
         if (n && !std::strcmp(n, name)) return node;
     }
@@ -790,7 +819,7 @@ void cmdcost_CmdPre(char*& text) {
     if (!g.ready || g.depth >= 8) return;
     if (g.patched) return;  // handler wrap owns timing
     if (!Enabled()) return;
-    char tok[32];
+    char tok[kNameMax + 1];
     CopyTok(tok, text);
     g.start[g.depth] = g.clock.Now();
     std::memcpy(g.tok[g.depth], tok, sizeof(tok));

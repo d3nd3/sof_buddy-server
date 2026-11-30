@@ -5,6 +5,9 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#if !defined(_WIN32)
+#include <strings.h>
+#endif
 
 namespace hashlookup {
 namespace {
@@ -64,6 +67,19 @@ bool KeyEqual(const char* a, const char* b, bool fold) {
     }
 }
 
+/** Exact engine comparison for the linear fallback. The table uses the ASCII
+ *  fold above because it is fast and exhaustive; this path is used for keys
+ *  with bytes >= 0x80, where the CRT's `stricmp` is authoritative. */
+bool EngineKeyEqual(const char* a, const char* b, bool fold) {
+    if (!fold)
+        return std::strcmp(a, b) == 0;
+#if defined(_WIN32)
+    return _stricmp(a, b) == 0;
+#else
+    return strcasecmp(a, b) == 0;
+#endif
+}
+
 struct Slot {
     std::uint32_t hash;
     std::uint32_t stamp;
@@ -95,7 +111,10 @@ public:
         if (!slots_)
             return nullptr;
         std::size_t mask = cap_ - 1;
-        for (std::size_t i = h & mask; slots_[i].key; i = (i + 1) & mask) {
+        for (std::size_t i = h & mask, probes = 0; probes < cap_;
+             ++probes, i = (i + 1) & mask) {
+            if (!slots_[i].key)
+                return nullptr;
             if (slots_[i].hash == h && KeyEqual(slots_[i].key, key, fold_))
                 return slots_[i].node;
         }
@@ -109,9 +128,14 @@ public:
     bool Put(const char* key, std::uint32_t h, void* node, std::uint32_t stamp) {
         if (!slots_ && !Alloc(kInitialCap))
             return false;
+        if (count_ >= cap_)
+            return false;  // table full; caller falls back to linear
         std::size_t mask = cap_ - 1;
         std::size_t i = h & mask;
-        for (; slots_[i].key; i = (i + 1) & mask) {
+        for (std::size_t probes = 0; slots_[i].key;
+             ++probes, i = (i + 1) & mask) {
+            if (probes >= cap_)
+                return false;
             if (slots_[i].hash == h && KeyEqual(slots_[i].key, key, fold_)) {
                 if (slots_[i].stamp != stamp) {
                     slots_[i].key = key;
@@ -293,7 +317,7 @@ struct Index {
             if (++walked > kMaxListWalk)
                 return nullptr;
             const char* k = KeyOf(n);
-            if (k && KeyEqual(k, key, fold))
+            if (k && EngineKeyEqual(k, key, fold))
                 return n;
         }
         return nullptr;

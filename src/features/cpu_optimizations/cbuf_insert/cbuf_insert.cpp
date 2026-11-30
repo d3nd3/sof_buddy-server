@@ -127,10 +127,20 @@ void cbufinsert_InsertText(char* text, detour_Cbuf_InsertText::tCbuf_InsertText 
         if (cursize >= 0 && len >= 0 && cursize + len < maxsize && FastPathEnabled()) {
             unsigned char* data = *Engine().data;
             if (data) {
-                std::memmove(data + len, data, static_cast<std::size_t>(cursize));
-                std::memcpy(data, text, static_cast<std::size_t>(len));
-                *Engine().cursize = cursize + len;
-                fast = true;
+                // If text already points into cmd_text, shifting the buffer
+                // first would overwrite the source. Delegate that rare alias
+                // case to the engine rather than reimplementing its copy.
+                const auto textAddr = reinterpret_cast<std::uintptr_t>(text);
+                const auto dataAddr = reinterpret_cast<std::uintptr_t>(data);
+                const auto dataEnd = dataAddr + static_cast<std::uintptr_t>(maxsize);
+                const bool aliasesBuffer =
+                    textAddr >= dataAddr && textAddr < dataEnd;
+                if (!aliasesBuffer) {
+                    std::memmove(data + len, data, static_cast<std::size_t>(cursize));
+                    std::memcpy(data, text, static_cast<std::size_t>(len));
+                    *Engine().cursize = cursize + len;
+                    fast = true;
+                }
             }
         }
     }

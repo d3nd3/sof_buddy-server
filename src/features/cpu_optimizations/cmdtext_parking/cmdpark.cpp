@@ -313,7 +313,8 @@ bool Take(char* text) {
     // in front of `;map @real@ ...`, and parking only the script would reorder it.
     if (g.passLevelChange ||
         (text && TextHasLevelChange(text, static_cast<int>(std::strlen(text))))) {
-        g.passLevelChange = true;
+        if (g.inReadPackets)
+            g.passLevelChange = true;
         return false;
     }
     Park(text);
@@ -409,7 +410,7 @@ void cmdpark_QcommonFrame(int& msec) {
         return;
     g.cfg = ReadConfig();
     g.frameEntryMs = g.clock.NowMs();
-    g.qcfMsec = msec;
+    g.qcfMsec = FoldMsec(msec);
     g.inFrame = true;
 }
 

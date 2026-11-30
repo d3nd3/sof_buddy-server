@@ -21,6 +21,7 @@
 #include "engine.h"
 #include "zpool.h"
 #include "generated_engine_pointers.h"
+#include "detours.h"
 #include "log.h"
 
 #include <cstring>
@@ -102,7 +103,7 @@ bool Active() { return g_active; }
 
 void* zpool_Malloc(int size, detour_Z_Malloc::tZ_Malloc original) {
     using namespace zpool;
-    if (!g_active || size < 0 || !g_head)
+    if (!g_active || size < 0 || !g_head || !*g_head)
         return original(size);
 
     const unsigned total   = static_cast<unsigned>(size) + kHeaderSize;
@@ -174,8 +175,16 @@ void zpool_OnGameDllLoaded(void* game_export) {
     (void)game_export;
     ZPool_InitCvars();
 
-    if (!ZPool_Enabled())
+    if (!ZPool_Enabled()) {
+        // The override hooks are applied before GameDllLoaded. When the pool
+        // is off, remove them entirely so Z_Malloc/Z_Free run the engine's
+        // own entry points with no trampoline in between.
+        GetDetourSystem().RemoveDetourAtAddress(
+            reinterpret_cast<void*>(0x2001F120u));  // Z_Malloc
+        GetDetourSystem().RemoveDetourAtAddress(
+            reinterpret_cast<void*>(0x2001EBC0u));  // Z_Free
         return;
+    }
     if (!zpool::Bind()) {
         PrintOut(PRINT_BAD, "[zpool] zone chain not resolvable - disabled\n");
         return;

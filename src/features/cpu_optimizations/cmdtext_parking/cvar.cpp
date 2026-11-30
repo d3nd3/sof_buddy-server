@@ -81,6 +81,8 @@ OutputCvar g_outFillMax;
 
 void* g_cvEnabled    = nullptr;
 void* g_cvReserveMs  = nullptr;
+void* g_cvFixedtime  = nullptr;
+void* g_cvTimescale  = nullptr;
 
 }  // namespace
 
@@ -95,8 +97,24 @@ void InitCvars() {
         g_cvEnabled = Buddy_GetEngineCvar("_sofbuddy_cmdpark", "1", kCvarFlagArchive, nullptr);
     if (!g_cvReserveMs)
         g_cvReserveMs = Buddy_GetEngineCvar("_sofbuddy_cmdpark_reserve_ms", "0", kCvarFlagArchive, nullptr);
+    if (!g_cvFixedtime)
+        g_cvFixedtime = Buddy_GetEngineCvar("fixedtime", "0", 0, nullptr);
+    if (!g_cvTimescale)
+        g_cvTimescale = Buddy_GetEngineCvar("timescale", "1", 0, nullptr);
     CpuOpt_MasterCvar();
     CpuOpt_StrictCvar();
+}
+
+int FoldMsec(int msec) {
+    const float fixed = Buddy_ReadCvarValue(g_cvFixedtime, 0.0f);
+    if (fixed > 0.0f)
+        return static_cast<int>(fixed);
+    const float timescale = Buddy_ReadCvarValue(g_cvTimescale, 1.0f);
+    if (timescale > 0.0f) {
+        int folded = static_cast<int>(static_cast<float>(msec) * timescale);
+        return folded < 1 ? 1 : folded;
+    }
+    return msec;
 }
 
 Config ReadConfig() {

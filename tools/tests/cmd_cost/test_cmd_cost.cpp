@@ -49,6 +49,8 @@ extern "C" float Buddy_ReadCvarValue(void* cv, float def) {
     return *reinterpret_cast<float*>(static_cast<char*>(cv) + 0x18);
 }
 
+bool CpuOpt_Enabled() { return true; }
+
 void cmdcost_RegisterAddonsCmd() {}
 void cmdcost_RegisterEventsCmd() {}
 void cmdcost_RegisterSofplusCmds() {}
@@ -68,6 +70,52 @@ static void Run(const char* line, double ms) {
     cmdcost_CmdPre(p);
     fake::AdvanceMs(ms);
     cmdcost_CmdPost(p);
+}
+
+static void MarkerFn() {}
+static void OtherFn() {}
+
+static void Test_RemovedNodeIsNotTouched() {
+    using namespace cmdcost;
+    struct Node {
+        void* next;
+        const char* name;
+        CmdFn fn;
+    };
+    Node a = {nullptr, "test_removed", &MarkerFn};
+    Node b = {nullptr, "test_live", &MarkerFn};
+    a.next = &b;
+    void* head = &a;
+
+    void** savedHead = g.cmdHead;
+    const int savedWraps = g.wraps;
+    const bool savedPatched = g.patched;
+    g.cmdHead = &head;
+    g.wraps = 0;
+    g.patched = false;
+
+    WrapAll();
+    CHECK(a.fn == &::TimedCmd, "removed-test node a not wrapped");
+    CHECK(b.fn == &::TimedCmd, "removed-test node b not wrapped");
+
+    // Simulate Cmd_RemoveCommand: unlink a, leave its storage poisoned.
+    head = &b;
+    a.fn = &OtherFn;
+    UnwrapAll();
+    CHECK(a.fn == &OtherFn, "unlinked node was written after removal");
+    CHECK(b.fn == &MarkerFn, "live node was not restored");
+
+    g.cmdHead = savedHead;
+    g.wraps = savedWraps;
+    g.patched = savedPatched;
+}
+
+static void Test_LongCommandName() {
+    using namespace cmdcost;
+    const char* name =
+        "sp_sc_this_is_a_very_long_command_name_that_exceeds_thirty_two_characters";
+    InstallOrig(name, &MarkerFn);
+    CHECK(FindOrig(name) == &MarkerFn, "long command name was truncated");
 }
 
 int main() {
@@ -102,6 +150,9 @@ int main() {
     CHECK(g_spins >= 1000, "adaptive spin too few (%d)", g_spins);
     CHECK(cmdcost::g.maxMs > 0.0005, "spin per-call low %.6f", cmdcost::g.maxMs);
     CHECK(cmdcost::g.maxMs < 0.002, "spin per-call high %.6f", cmdcost::g.maxMs);
+
+    Test_RemovedNodeIsNotTouched();
+    Test_LongCommandName();
 
     if (g_failures == 0)
         std::printf("All cmd_cost tests passed.\n");

@@ -117,6 +117,8 @@ extern "C" float Buddy_ReadCvarValue(void* cv, float def) {
     return *reinterpret_cast<float*>(static_cast<char*>(cv) + 0x18);
 }
 
+bool CpuOpt_Enabled() { return true; }
+
 extern "C" void PrintOutImpl(int, const char* msg, ...) {
     char buf[512];
     va_list ap;

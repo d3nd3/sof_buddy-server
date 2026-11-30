@@ -92,7 +92,7 @@ Watched g_watched[] = {
     {"_sofbuddy_recvbuf_sockets", "0", kCvarFlagNoSet, "sockets raised"},
     {nullptr, "[load-time]", 0, nullptr},
     {"_sofbuddy_hashmap", "1", kCvarFlagArchive, "hash maps for cvar/command/alias lists"},
-    {"_sofbuddy_zpool", "1", kCvarFlagArchive, "recycled zone allocator"},
+    {"_sofbuddy_zpool", "0", kCvarFlagArchive, "recycled zone allocator"},
 };
 
 void* g_bound[sizeof(g_watched) / sizeof(g_watched[0])] = {};

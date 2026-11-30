@@ -99,7 +99,7 @@ every build with its full feature list and descriptions:
 | `_sofbuddy_cmdpark` | `1` | live | `ARCHIVE` | Park every `cmd_text` insert in the reserve window; drip after the tick |
 | `_sofbuddy_hashmap` | `1` | **load-time** | `ARCHIVE` | Replace the engine's cvar/command/alias linked lists with hash maps. Read once at game-DLL load; `+set 0` to skip |
 | `_sofbuddy_cbuf_insert` | `1` | live | `ARCHIVE` | Shift the command buffer in place instead of round-tripping it through the zone allocator |
-| `_sofbuddy_zpool` | `1` | **load-time** | `ARCHIVE` | Recycle zone allocations. Read once at game-DLL load; `+set 0` to skip |
+| `_sofbuddy_zpool` | `0` | **load-time** | `ARCHIVE` | Recycle zone allocations. Read once at game-DLL load; `+set 1` to opt in |
 | `_sofbuddy_custom_respawn` | `1` | live | — | CTF spawn selection: pick the team spawn farthest from the nearest living enemy, avoiding teammates |
 | `_sofbuddy_stufftext` | `1` | live | `ARCHIVE` | Server console command `stufftext`: send `svc_stufftext` to clients |
 | `_sofbuddy_reldef` | `1` | live | `ARCHIVE` | Queue server→client reliable staging so bursty prints/stufftext do not coalesce into one blob. Bypassed during connect (`state < cs_spawned`) |

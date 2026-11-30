@@ -11,6 +11,7 @@ struct Config {
 
 void InitCvars();
 Config ReadConfig();
+int FoldMsec(int msec);
 void SetOutputs(float cbufLastMs, float cbufMaxMs, long long defers, int cursize, int fillMax);
 void RestoreOutputs();
 

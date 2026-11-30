@@ -25,7 +25,9 @@ only skip install at `GameDllLoaded`).
   (`cmdtext_parking`), do not retarget `data`.
 - Drains stay **atomic**. Do not use `cmd_wait`. `cmdtext_parking` is the only
   `Cbuf_Execute` override; other modules hook Pre/Post or `Cbuf_AddText`.
-- `zpool` is compiled here; **`_sofbuddy_zpool` defaults to 1** (load-time).
+- `zpool` is compiled here; **`_sofbuddy_zpool` defaults to 0** (load-time). Its
+  own benchmark found no measurable gain, and it replaces the engine allocator
+  entry points, so it is opt-in.
 
 ## Modules
 
@@ -38,7 +40,7 @@ only skip install at `GameDllLoaded`).
 | `cmdtext_parking` | park all `cmd_text` inserts in the reserve window; drip after the tick | `_sofbuddy_cmdpark 1` |
 | `hash_lookup` | hash maps for cvar / command / alias lists | `_sofbuddy_hashmap 1` (load-time) |
 | `cbuf_insert` | in-place `Cbuf_InsertText` instead of zone round-trip | `_sofbuddy_cbuf_insert 1` |
-| `zpool` | zone allocator recycle | `_sofbuddy_zpool 1` (load-time) |
+| `zpool` | zone allocator recycle | `_sofbuddy_zpool 0` (load-time) |
 
 Module READMEs in each subdirectory are the implementation notes. Gauges
 live there and in the root README; this table is **settings only**.
@@ -105,7 +107,7 @@ live there and in the root README; this table is **settings only**.
 
 | cvar | default | when | what it does |
 |---|---|---|---|
-| `_sofbuddy_zpool` | 1 | load-time | Recycle zone allocations. `+set 0` before first map to skip |
+| `_sofbuddy_zpool` | 0 | load-time | Recycle zone allocations. `+set 1` before first map to opt in |
 
 ## Plan
 
@@ -125,8 +127,8 @@ Work in this order. Do not skip measurement.
    pacing. `+set 0` to skip.
 5. **A/B insert.** `_sofbuddy_cbuf_insert 1` by default. Compare
    `_sofbuddy_cbuf_insert_us` against a `0` run if you doubt it.
-6. **zpool** defaults on (`_sofbuddy_zpool 1`, load-time). Prior bench was
-   flat; `+set 0` if you want the old allocator.
+6. **zpool** is opt-in (`_sofbuddy_zpool 1`, load-time). Prior bench was
+   flat; leave it at 0 to keep the CRT heap.
 7. **Next: predicted drain.** Feed `cmdcost::PredictMs()` into
    `tick_pacing`'s reserve so a known-heavy queue holds *before* it blows the
    boundary — still one atomic drain, still 8 KB `cmd_text`. Occupancy bytes

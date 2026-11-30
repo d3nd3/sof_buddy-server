@@ -3,8 +3,8 @@
 Recycles the engine's zone allocations instead of round-tripping the CRT heap
 for every one.
 
-**On by default.** Read once at `GameDllLoaded`. `+set _sofbuddy_zpool 0` to
-skip.
+**Off by default.** Read once at `GameDllLoaded`. `+set _sofbuddy_zpool 1` to
+opt in.
 
 ## Cvars
 
@@ -12,13 +12,13 @@ skip.
 
 | cvar | default | what it does |
 |---|---|---|
-| `_sofbuddy_zpool` | 1 | Load-time. `+set 0` to skip. No gauges. |
+| `_sofbuddy_zpool` | 0 | Load-time. `+set 1` to opt in. No gauges. |
 
 ## Status: measured no effect — compiled, cvar off
 
 **This module neither helps nor hurts measurably.** It ships inside
 `cpu_optimizations` as a recorded negative result. `_sofbuddy_zpool` now
-defaults to `1`; `+set 0` if you want the CRT heap.
+defaults to `0`; `+set 1` if you want to experiment with the pool.
 
 Measured on a live sofplus server with `_sofbuddy_hashmap 0` throughout, so
 this isolates the pool. The timings are `clamp_monitor`'s `highclamp` lines

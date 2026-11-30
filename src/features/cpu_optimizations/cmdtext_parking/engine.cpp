@@ -76,6 +76,17 @@ bool EngineReady() {
     g_engine.cmdTextCursize = reinterpret_cast<volatile const std::int32_t*>(base + kRvaCmdTextCursize);
     g_engine.cmdTextData = reinterpret_cast<unsigned char* const*>(base + kRvaCmdTextData);
     g_engine.cmdTextCursizeMut = reinterpret_cast<std::int32_t*>(base + kRvaCmdTextCursize);
+    if (*g_engine.cmdTextMaxsize != kCmdTextCap) {
+        PrintOut(PRINT_BAD,
+                 "[cmdpark] cmd_text.maxsize is %d, expected %d - feature disabled\n",
+                 static_cast<int>(*g_engine.cmdTextMaxsize), kCmdTextCap);
+        return false;
+    }
+    unsigned char* data = *g_engine.cmdTextData;
+    if (!IsSafeMemoryBlock(data, static_cast<std::size_t>(kCmdTextCap))) {
+        PrintOut(PRINT_BAD, "[cmdpark] cmd_text.data is not readable - feature disabled\n");
+        return false;
+    }
     return true;
 }
 
