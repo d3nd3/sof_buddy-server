@@ -263,6 +263,20 @@ void BindEngine() {
     g.addText = reinterpret_cast<void (*)(char*)>(base + kRvaCbufAddText);
 }
 
+bool NodeIsLive(void* node) {
+    if (!node || !g.cmdHead || !*g.cmdHead)
+        return false;
+    unsigned walked = 0;
+    for (void* n = *g.cmdHead; n;
+         n = *reinterpret_cast<void**>(static_cast<char*>(n) + kCmdNextOfs)) {
+        if (n == node)
+            return true;
+        if (++walked > kMaxListWalk)
+            break;
+    }
+    return false;
+}
+
 void TouchNode(void* node, bool patch) {
     if (!node) return;
     auto* fnp = reinterpret_cast<CmdFn*>(static_cast<char*>(node) + kCmdFuncOfs);
@@ -296,6 +310,18 @@ void TouchNode(void* node, bool patch) {
             // and must not steal the wrap (or be patched under the wrong orig).
             if (g.wrap[i].linked && g.wrap[i].node != node)
                 return;
+            // This wrap is being moved to another node. If the old node is
+            // still live and currently points at TimedCmd, restore its saved
+            // original first; otherwise removing the new duplicate later
+            // would leave the old command trapped in a wrapper that no longer
+            // has an entry for it.
+            if (g.wrap[i].node && g.wrap[i].node != node && g.wrap[i].orig &&
+                NodeIsLive(g.wrap[i].node)) {
+                auto* oldFnp = reinterpret_cast<CmdFn*>(
+                    static_cast<char*>(g.wrap[i].node) + kCmdFuncOfs);
+                if (*oldFnp == &TimedCmd)
+                    *oldFnp = g.wrap[i].orig;
+            }
             g.wrap[i].node = node;
             g.wrap[i].orig = fn;
             g.wrap[i].linked = true;

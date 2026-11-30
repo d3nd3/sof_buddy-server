@@ -124,7 +124,8 @@ void cbufinsert_InsertText(char* text, detour_Cbuf_InsertText::tCbuf_InsertText 
         if (cursize > g.maxCursize)
             g.maxCursize = cursize;
 
-        if (cursize >= 0 && len >= 0 && cursize + len < maxsize && FastPathEnabled()) {
+        if (cursize >= 0 && len >= 0 &&
+            static_cast<long long>(cursize) + len < maxsize && FastPathEnabled()) {
             unsigned char* data = *Engine().data;
             if (data) {
                 // If text already points into cmd_text, shifting the buffer

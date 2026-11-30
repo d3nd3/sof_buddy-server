@@ -118,6 +118,48 @@ static void Test_LongCommandName() {
     CHECK(FindOrig(name) == &MarkerFn, "long command name was truncated");
 }
 
+static void Test_DuplicateNameRemovalDoesNotStrandOldNode() {
+    using namespace cmdcost;
+    struct Node {
+        void* next;
+        const char* name;
+        CmdFn fn;
+    };
+    Node oldNode = {nullptr, "test_duplicate", &MarkerFn};
+    Node newNode = {nullptr, "test_duplicate", &OtherFn};
+    void* head = &oldNode;
+
+    void** savedHead = g.cmdHead;
+    const int savedWraps = g.wraps;
+    const bool savedPatched = g.patched;
+    g.cmdHead = &head;
+    g.wraps = 0;
+    g.patched = false;
+
+    WrapAll();
+    CHECK(oldNode.fn == &::TimedCmd, "duplicate: old node not wrapped");
+
+    // Add a newer command with the same folded name. The engine will execute
+    // the newer one; the older one must be restored, not left in TimedCmd with
+    // no wrap after the name entry moves.
+    newNode.next = &oldNode;
+    head = &newNode;
+    WrapAll();
+    CHECK(oldNode.fn == &MarkerFn, "duplicate: old node stranded in TimedCmd");
+    CHECK(newNode.fn == &::TimedCmd, "duplicate: newer node not wrapped");
+
+    // Removing the newer one makes the old one visible again; it must have a
+    // usable original.
+    oldNode.next = nullptr;
+    head = &oldNode;
+    UnwrapAll();
+    CHECK(oldNode.fn == &MarkerFn, "duplicate: old node not restored");
+
+    g.cmdHead = savedHead;
+    g.wraps = savedWraps;
+    g.patched = savedPatched;
+}
+
 int main() {
     cmdcost_OnGameDllLoaded(nullptr);
     if (fake::Cvar* on = fake::Find("_sofbuddy_cmdcost"))
@@ -153,6 +195,7 @@ int main() {
 
     Test_RemovedNodeIsNotTouched();
     Test_LongCommandName();
+    Test_DuplicateNameRemovalDoesNotStrandOldNode();
 
     if (g_failures == 0)
         std::printf("All cmd_cost tests passed.\n");
