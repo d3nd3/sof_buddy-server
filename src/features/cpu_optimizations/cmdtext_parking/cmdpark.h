@@ -4,7 +4,8 @@
 namespace cmdpark {
 using MapRestartProbe = bool (*)();
 
-bool Take(char* text);  // true if parked; caller must not write cmd_text
+bool Take(char* text);  // append text to the park; true if parked
+bool TakeInsert(char* text);  // insert at the front of the park (Cbuf_InsertText)
 
 // Side-store backlog, in bytes. What the Sleep-skip gate (tick_pacing) reads
 // at WinMain Sleep time: >0 means previous ticks' parked payload is still

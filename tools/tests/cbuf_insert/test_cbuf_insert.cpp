@@ -131,7 +131,10 @@ extern "C" void PrintOutImpl(int, const char* msg, ...) {
 #include "../../../src/features/cpu_optimizations/cbuf_insert/engine.cpp"
 #include "../../../src/features/cpu_optimizations/cbuf_insert/cvar.cpp"
 
-namespace cmdpark { bool Take(char*) { return false; } }
+namespace cmdpark {
+bool Take(char*) { return false; }
+bool TakeInsert(char*) { return false; }
+}
 
 #include "../../../src/features/cpu_optimizations/cbuf_insert/cbuf_insert.cpp"
 

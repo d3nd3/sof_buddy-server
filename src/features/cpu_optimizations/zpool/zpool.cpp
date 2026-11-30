@@ -187,6 +187,10 @@ void zpool_OnGameDllLoaded(void* game_export) {
     }
     if (!zpool::Bind()) {
         PrintOut(PRINT_BAD, "[zpool] zone chain not resolvable - disabled\n");
+        GetDetourSystem().RemoveDetourAtAddress(
+            reinterpret_cast<void*>(0x2001F120u));  // Z_Malloc
+        GetDetourSystem().RemoveDetourAtAddress(
+            reinterpret_cast<void*>(0x2001EBC0u));  // Z_Free
         return;
     }
     zpool::SetActive(true);

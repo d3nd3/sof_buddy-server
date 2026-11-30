@@ -55,6 +55,7 @@ struct Clock {
 struct State {
     Clock clock;
     bool  ready = false;
+    bool  checked = false;
     Config cfg;
     double frameEntryMs = 0.0;
     int    qcfMsec = 0;
@@ -96,8 +97,9 @@ HMODULE CmdparkExeMod() {
 }
 
 void EnsureReady() {
-    if (g.ready)
+    if (g.ready || g.checked)
         return;
+    g.checked = true;
     InitCvars();
     g.clock.Init();
     g.ready = g.clock.Ready() && EngineReady();
@@ -131,9 +133,17 @@ bool IsMapToken(const char* s, int n) {
     int i = 0;
     while (i < n && (s[i] == ' ' || s[i] == '\t' || s[i] == '\r'))
         ++i;
+    if (i < n && s[i] == '"')
+        ++i;  // the engine's tokenizer treats a leading quote as syntax
+    auto lower = [](char c) {
+        return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c;
+    };
     auto word = [&](const char* w, int wn) {
-        if (i + wn > n || std::memcmp(s + i, w, static_cast<std::size_t>(wn)) != 0)
+        if (i + wn > n)
             return false;
+        for (int j = 0; j < wn; ++j)
+            if (lower(s[i + j]) != w[j])
+                return false;
         const int e = i + wn;
         return e == n || s[e] == ' ' || s[e] == '\t' || s[e] == ';' ||
                s[e] == '\n' || s[e] == '\r' || s[e] == '\0';
@@ -144,13 +154,22 @@ bool IsMapToken(const char* s, int n) {
 bool TextHasLevelChange(const char* s, int n) {
     if (!s || n <= 0)
         return false;
-    for (int i = 0; i < n;) {
-        if (IsMapToken(s + i, n - i))
-            return true;
-        while (i < n && s[i] != ';' && s[i] != '\n')
-            ++i;
-        if (i < n)
-            ++i;
+    // Match Cbuf_Execute's line split: semicolons inside double quotes do not
+    // end a command. Without this, `say ";map x"` would look like a level
+    // change and could disable the Cmd_ExecuteString carrier on a restart.
+    int start = 0;
+    bool quoted = false;
+    for (int i = 0; i <= n; ++i) {
+        const char c = (i < n) ? s[i] : '\n';
+        if (i == n || c == '\n' || (c == ';' && !quoted)) {
+            if (IsMapToken(s + start, i - start))
+                return true;
+            start = i + 1;
+            quoted = false;
+            continue;
+        }
+        if (c == '"')
+            quoted = !quoted;
     }
     return false;
 }
@@ -180,7 +199,11 @@ bool ShouldPark() {
         return true;
     if (InWindow())
         return true;
-    if (g.cfg.strict && !g.inSvFrame)
+    // Strict parks every insert while the map runs, including the game's own
+    // AddCommandString() calls inside SV_Frame. Excluding those split the
+    // pending stream between this park and cmd_text, so a later post-tick
+    // drip could run an older client command after a newer game command.
+    if (g.cfg.strict)
         return true;
     return false;
 }
@@ -201,15 +224,26 @@ bool GrowPark(int need) {
     return true;
 }
 
-void Park(const char* text) {
+/** Append (front=false) or prepend (front=true) text to the side store.
+ *  Returns false when the park cannot grow - the caller must then let the
+ *  engine handle the text instead of silently dropping it. */
+bool Park(const char* text, bool front) {
     if (!text || !text[0])
-        return;
+        return true;
     const int n = static_cast<int>(std::strlen(text));
-    if (n <= 0 || !GrowPark(n + 1))
-        return;
-    std::memcpy(g.park + g.parkLen, text, static_cast<std::size_t>(n));
+    if (n <= 0)
+        return true;
+    if (!GrowPark(n + 1))
+        return false;
+    if (front) {
+        std::memmove(g.park + n, g.park, static_cast<std::size_t>(g.parkLen));
+        std::memcpy(g.park, text, static_cast<std::size_t>(n));
+    } else {
+        std::memcpy(g.park + g.parkLen, text, static_cast<std::size_t>(n));
+    }
     g.parkLen += n;
     g.park[g.parkLen] = '\0';
+    return true;
 }
 
 void NoteFill() {
@@ -268,32 +302,85 @@ bool MoveQueueToPark() {
     return true;
 }
 
-void DripOne() {    auto add = detour_Cbuf_AddText::oCbuf_AddText;
-    if (!add || g.parkLen <= 0)
+/** Move up to `maxMove` bytes from the front of the park into cmd_text.
+ *  front=true inserts before what is already queued (normal drip/map case);
+ *  front=false appends (text that the engine will defer across a map).
+ *  Returns the number of bytes moved, or 0 when the buffer has no room. */
+int MoveParkToCmdText(bool front, int maxMove) {
+    if (g.parkLen <= 0 || maxMove <= 0)
+        return 0;
+    unsigned char* data = CmdTextData();
+    if (!data || !Engine().cmdTextCursizeMut)
+        return 0;
+    const int cur = CmdTextBytes();
+    const int max = CmdTextMax();
+    if (cur < 0 || cur > max)
+        return 0;
+    int room = max - cur - 1;
+    if (room <= 0)
+        return 0;
+    int n = g.parkLen < maxMove ? g.parkLen : maxMove;
+    if (n > room)
+        n = room;
+    if (n <= 0)
+        return 0;
+    if (front) {
+        std::memmove(data + n, data, static_cast<std::size_t>(cur));
+        std::memcpy(data, g.park, static_cast<std::size_t>(n));
+    } else {
+        std::memcpy(data + cur, g.park, static_cast<std::size_t>(n));
+    }
+    *Engine().cmdTextCursizeMut = cur + n;
+    std::memmove(g.park, g.park + n, static_cast<std::size_t>(g.parkLen - n));
+    g.parkLen -= n;
+    g.park[g.parkLen] = '\0';
+    return n;
+}
+
+/** Move what fits of the park ahead of the queued map line. The park holds
+ *  commands that arrived before the map, so they must run before it (and, for
+ *  a game-DLL restart, must not be left in this DLL when it unloads). */
+bool FlushParkBeforeCmdText() {
+    if (g.parkLen <= 0)
+        return true;
+    MoveParkToCmdText(true, g.parkLen);
+    return g.parkLen == 0;
+}
+
+/** Append what fits of the park to cmd_text. Used for text that a direct
+ *  Cmd_ExecuteString(map) / Cbuf_ExecuteText(EXEC_NOW) will make the engine
+ *  copy into its own defer buffer. */
+bool FlushParkAfterCmdText() {
+    if (g.parkLen <= 0)
+        return true;
+    MoveParkToCmdText(false, g.parkLen);
+    return g.parkLen == 0;
+}
+
+void DripOne() {
+    if (g.parkLen <= 0)
         return;
-    int room = CmdTextMax() - CmdTextBytes() - 1;
-    if (room > kSofplusTextMax)
-        room = kSofplusTextMax;
+    const int cur = CmdTextBytes();
+    const int max = CmdTextMax();
+    if (cur < 0 || cur > max)
+        return;
+    int room = max - cur - 1;
     if (room <= 0)
         return;
     int n = room < g.parkLen ? room : g.parkLen;
     if (n < g.parkLen) {
+        // Prefer a whole line. If the first line is longer than the room we
+        // have right now, keep the largest prefix that still fits; splitting
+        // is the last resort, never the normal path.
         int cut = n;
         while (cut > 0 && g.park[cut - 1] != '\n')
             --cut;
-        if (cut == 0)
-            cut = n;  // long line: drip a full chunk so the park cannot stall
-        n = cut;
+        if (cut > 0)
+            n = cut;
+        else if (g.parkLen <= room)
+            n = g.parkLen;
     }
-    const char saved = g.park[n];
-    g.park[n] = '\0';
-    g.dripping = true;
-    add(g.park);
-    g.dripping = false;
-    g.park[n] = saved;
-    std::memmove(g.park, g.park + n, static_cast<std::size_t>(g.parkLen - n));
-    g.parkLen -= n;
-    g.park[g.parkLen] = '\0';
+    MoveParkToCmdText(true, n);
 }
 
 }  // namespace
@@ -302,7 +389,7 @@ void SetMapRestartProbe(MapRestartProbe probe) {
     g.mapRestartProbe = probe;
 }
 
-bool Take(char* text) {
+static bool TakeText(char* text, bool insert) {
     EnsureReady();
     if (!g.inFrame)
         g.cfg = ReadConfig();
@@ -313,17 +400,26 @@ bool Take(char* text) {
     // in front of `;map @real@ ...`, and parking only the script would reorder it.
     if (g.passLevelChange ||
         (text && TextHasLevelChange(text, static_cast<int>(std::strlen(text))))) {
-        if (g.inReadPackets)
-            g.passLevelChange = true;
+        // A level change is now queued in cmd_text. All inserts from here
+        // until that drain append to cmd_text as stock does, so commands
+        // after the map are not parked and then accidentally flushed ahead
+        // of it. The Qcommon-frame pre-hook clears this once the map is gone.
+        g.passLevelChange = true;
         return false;
     }
-    Park(text);
-    return true;
+    return Park(text, insert);
 }
+
+bool Take(char* text) { return TakeText(text, false); }
+bool TakeInsert(char* text) { return TakeText(text, true); }
 
 int ParkBytes() { return g.parkLen; }
 bool HoldArmed() {
-    return g.cfg.enabled && (g.cfg.reserveMs > 0.0f || g.cfg.strict);
+    // Client stringcmds are parked whenever the module is enabled, even with
+    // strict and reserve at 0. The post-tick valve must therefore be armed
+    // for the same condition; otherwise a permanently-late server can hold
+    // those bytes forever (pre-frame dripping is skipped while a tick is due).
+    return g.cfg.enabled && g.cfg.dedicated;
 }
 int ParkLines() {
     int n = 0;
@@ -332,7 +428,7 @@ int ParkLines() {
             ++n;
     return n;
 }
-void ParkTimerText(const char* text) { Park(text); }
+void ParkTimerText(const char* text) { Park(text, false); }
 void DripTimers() { DripOne(); }
 void FreePark() {
     std::free(g.park);
@@ -385,10 +481,18 @@ extern "C" int cmdpark_CbufExecuteTextBody(
     int exec_when, char* text, detour_Cbuf_ExecuteText::tCbuf_ExecuteText original) {
     if (!original)
         return 0;
-    if (exec_when == 0 && text && cmdpark::MapRestartPending() &&
+    if (exec_when == 0 && text &&
         cmdpark::TextHasLevelChange(text, static_cast<int>(std::strlen(text)))) {
-        cmdpark::DisableCmdExecuteHook();
-        return 1;
+        cmdpark::g.passLevelChange = true;
+        // Stock EXEC_NOW saves cmd_text, executes the map, then restores the
+        // queue. Move the park into that saved queue first so commands pending
+        // before a map are not left in this DLL when a restart unloads it.
+        if (!cmdpark::FlushParkAfterCmdText())
+            PrintOut(PRINT_BAD, "[cmdpark] park did not fit before EXEC_NOW map\n");
+        if (cmdpark::MapRestartPending()) {
+            cmdpark::DisableCmdExecuteHook();
+            return 1;
+        }
     }
 #ifdef SOF_FEATURE_PRINT_GUARD
     if (exec_when == 0) {
@@ -396,8 +500,15 @@ extern "C" int cmdpark_CbufExecuteTextBody(
         return 0;
     }
 #endif
-    if (exec_when != 0 && cmdpark::Take(text))
-        return 0;
+    // Only the engine's two documented insert modes are parked. Anything else
+    // must reach the engine's own "bad exec_when" error unchanged.
+    if (exec_when == 1) {
+        if (cmdpark::TakeInsert(text))
+            return 0;
+    } else if (exec_when == 2) {
+        if (cmdpark::Take(text))
+            return 0;
+    }
     if (original)
         original(exec_when, text);
     return 0;
@@ -412,24 +523,47 @@ void cmdpark_QcommonFrame(int& msec) {
     g.frameEntryMs = g.clock.NowMs();
     g.qcfMsec = FoldMsec(msec);
     g.inFrame = true;
+    // The map that latched passLevelChange has been drained (or deferred by
+    // the engine); the next inserts can park again.
+    if (g.passLevelChange && !QueueHasLevelChange())
+        g.passLevelChange = false;
 }
 
 extern "C" int cmdpark_CbufExecuteBody(detour_Cbuf_Execute::tCbuf_Execute original) {
     using namespace cmdpark;
     if (!original)
         return 0;
+    const bool levelChange = QueueHasLevelChange();
+    if (levelChange)
+        g.passLevelChange = true;
     // A latched allocation/game cvar makes map invoke SV_InitGame, which
-    // unloads this DLL synchronously.  Leave every shim frame before letting
-    // stock Cbuf_Execute run; it will execute the map through the unhooked
-    // Cmd_ExecuteString entry.
-    if (!g.inCbuf && QueueHasLevelChange() && MapRestartPending()) {
+    // unloads this DLL synchronously. This must run even when parking itself
+    // is off: the Cbuf_Execute override is the carrier for that detour, and
+    // leaving a shim frame on the stack across the unload is the hazard.
+    // Flush any older park first so it is not lost with this image.
+    if (!g.inCbuf && levelChange && MapRestartPending()) {
+        if (g.ready && g.parkLen > 0 && !FlushParkBeforeCmdText())
+            PrintOut(PRINT_BAD, "[cmdpark] park did not fit before restart map\n");
         DisableCmdExecuteHook();
         return 1;
     }
-    if (!g.ready || !g.cfg.enabled) {
+    if (!g.ready) {
         DrainCbuf(original);
         return 0;
     }
+    if (!g.cfg.enabled) {
+        // A live `_sofbuddy_cmdpark 0` must not strand bytes in the side
+        // store. Put them back in the engine queue and let this drain run.
+        if (g.parkLen > 0 && !FlushParkAfterCmdText())
+            PrintOut(PRINT_BAD, "[cmdpark] disabled with %d parked bytes left\n", g.parkLen);
+        DrainCbuf(original);
+        return 0;
+    }
+    // A queued map/gamemap runs on this drain. Move the older park ahead of
+    // it; otherwise pending commands would either run after the map or be
+    // lost when a game-DLL restart unloads this module.
+    if (levelChange && g.parkLen > 0 && !FlushParkBeforeCmdText())
+        PrintOut(PRINT_BAD, "[cmdpark] park did not fit before map\n");
     if (g.inCbuf) {
         ++g.nestedCbuf;
         DrainCbuf(original);
@@ -458,7 +592,8 @@ extern "C" int cmdpark_CbufExecuteBody(detour_Cbuf_Execute::tCbuf_Execute origin
     // one park and come back through DripOne after the tick.
     // A queued map/gamemap runs on this drain. Moving it aside would put the
     // level change behind the one-chunk-per-tick drip.
-    if (g.cfg.dedicated && (g.cfg.strict || inWindow) && !QueueHasLevelChange())
+    if (g.cfg.dedicated && (g.cfg.strict || inWindow) &&
+        !levelChange && !g.passLevelChange)
         MoveQueueToPark();
     // Safe pre-frame drips are the non-strict path: strict runs its backlog
     // post-tick only (see SvFramePost), so dripping here would reintroduce
@@ -479,10 +614,16 @@ extern "C" int cmdpark_CmdExecuteStringBody(char* text, CmdExecuteFn original) {
     using namespace cmdpark;
     if (!original)
         return 0;
-    if (text && !g.inCbuf &&
-        TextHasLevelChange(text, static_cast<int>(std::strlen(text))) &&
-        MapRestartPending())
-        return 1;
+    if (text && TextHasLevelChange(text, static_cast<int>(std::strlen(text)))) {
+        g.passLevelChange = true;
+        // A direct console/rcon map does not pass through Cbuf_Execute. Stock
+        // would defer any queued cmd_text across the load; move the park into
+        // that queue so it survives the same way.
+        if (g.parkLen > 0 && !FlushParkAfterCmdText())
+            PrintOut(PRINT_BAD, "[cmdpark] park did not fit before direct map\n");
+        if (!g.inCbuf && MapRestartPending())
+            return 1;
+    }
 #ifdef SOF_FEATURE_CPU_OPTIMIZATIONS
     auto& mgr = detour_Cmd_ExecuteString::GetManager();
     if (mgr.GetPreCallbackCount() > 0)
@@ -574,7 +715,9 @@ void cmdpark_ReadPacketsPre() {
 }
 void cmdpark_ReadPacketsPost() {
     cmdpark::g.inReadPackets = false;
-    cmdpark::g.passLevelChange = false;
+    // g.passLevelChange stays latched until the next Qcommon-frame pre-hook:
+    // the map may still be sitting in cmd_text, and later inserts in this
+    // frame must append behind it, not enter the park.
 }
 void cmdpark_SvFramePre(int& msec) {
     using namespace cmdpark;

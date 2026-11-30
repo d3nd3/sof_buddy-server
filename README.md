@@ -39,7 +39,7 @@ Diagnostics go to the server console via `gi.dprintf` (and `User/sof.log` with
 | Where | How | Use for |
 |---|---|---|
 | **Command line** | `+set _sofbuddy_hashmap 1` | Anything marked **load-time** below — these are read once and never again |
-| **Server config** | `set _sofbuddy_cmdpark_reserve_ms 5` | Normal tuning; put it in the config your server already runs at startup |
+| **Server config** | `set _sofbuddy_cmdpark 1` / `set _sofbuddy_cmdpark_reserve_ms 5` | Normal tuning; put it in the config your server already runs at startup |
 | **Live console / rcon** | `_sofbuddy_tickpace 0` | Anything marked **live** — takes effect on the next frame, no restart |
 
 Two properties in the tables below matter:
@@ -93,10 +93,10 @@ every build with its full feature list and descriptions:
 | Cvar | Default | When read | Flags | What it does |
 |---|:---:|:---:|:---:|---|
 | `_sofbuddy_cpuopt` | `1` | live | `ARCHIVE` | Master off-switch for every `cpu_optimizations` module. Hashmap/zpool only honour it at `GameDllLoaded` |
-| `_sofbuddy_cmdpark_strict` | `1` | live | `ARCHIVE` | Tick first: park inter-tick inserts, move every pre-frame queue aside, run everything post-tick. Highclamp / lowclamp violations log one console line |
+| `_sofbuddy_cmdpark_strict` | `0` | live | `ARCHIVE` | Tick first: park inter-tick inserts, move every pre-frame queue aside, run everything post-tick. Highclamp / lowclamp violations log one console line. Off by default with `_sofbuddy_cmdpark` |
 | `_sofbuddy_strict_exit` | `0` | live | `ARCHIVE` | Quit on a strict violation instead of logging and continuing |
 | `_sofbuddy_tickpace` | `1` | live | `ARCHIVE` | Tick pacing: settle + optional spin onto the 100 ms boundary |
-| `_sofbuddy_cmdpark` | `1` | live | `ARCHIVE` | Park every `cmd_text` insert in the reserve window; drip after the tick |
+| `_sofbuddy_cmdpark` | `0` | live | `ARCHIVE` | Park every `cmd_text` insert in the reserve window; drip after the tick. Opt-in because it changes command ordering/timing |
 | `_sofbuddy_hashmap` | `1` | **load-time** | `ARCHIVE` | Replace the engine's cvar/command/alias linked lists with hash maps. Read once at game-DLL load; `+set 0` to skip |
 | `_sofbuddy_cbuf_insert` | `1` | live | `ARCHIVE` | Shift the command buffer in place instead of round-tripping it through the zone allocator |
 | `_sofbuddy_zpool` | `0` | **load-time** | `ARCHIVE` | Recycle zone allocations. Read once at game-DLL load; `+set 1` to opt in |
@@ -154,7 +154,8 @@ Parks every `cmd_text` insert (console, `.COMMAND`, `clc_stringcmd`, timers,
 `Cbuf_AddText` / `InsertText` / `ExecuteText` insert+append) when the tick is
 inside the reserve window, and moves the queued buffer aside instead of
 running it on the boundary. Drips one fitting chunk per later sub-tick, plus
-one chunk after every fired tick.
+one chunk after every fired tick. **Off by default**; opt in with
+`_sofbuddy_cmdpark 1` because it changes command order/timing.
 
 **Settings** (you set these):
 

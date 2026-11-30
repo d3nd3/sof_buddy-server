@@ -117,6 +117,7 @@ std::int32_t&  CmdWait()    { return *reinterpret_cast<std::int32_t*>(image + kR
  *  and run free). Costs ride in the bytes themselves, so park/evacuate moves —
  *  which only see bytes — stay exact with no parallel queue to drift. */
 int cmdsQueuedTotal = 0;
+std::vector<std::string> execOrder;
 
 void QueueCommand(double costMs) {
     char line[32];
@@ -143,6 +144,7 @@ void ClearCommands() {
     CmdCursize() = 0;
     CmdWait() = 0;
     cmdsQueuedTotal = 0;
+    execOrder.clear();
 }
 
 }  // namespace fake
@@ -227,7 +229,7 @@ void* CpuOpt_MasterCvar() {
     return Buddy_GetEngineCvar("_sofbuddy_cpuopt", "1", 1, nullptr);
 }
 void* CpuOpt_StrictCvar() {
-    return Buddy_GetEngineCvar("_sofbuddy_cmdpark_strict", "1", 1, nullptr);
+    return Buddy_GetEngineCvar("_sofbuddy_cmdpark_strict", "0", 1, nullptr);
 }
 bool CpuOpt_Enabled() {
     return Buddy_ReadCvarValue(CpuOpt_MasterCvar(), 1.0f) != 0.0f;
@@ -334,6 +336,7 @@ void FakeCbufOriginal() {
         const int copy = len < static_cast<int>(sizeof(line)) - 1 ? len : static_cast<int>(sizeof(line)) - 1;
         std::memcpy(line, fake::cmdBuf, static_cast<std::size_t>(copy));
         line[copy] = '\0';
+        fake::execOrder.push_back(line);
         const double cost = line[0] == 'Q' ? std::atof(line + 1) : 0.0;
         std::memmove(fake::cmdBuf, fake::cmdBuf + len,
                      static_cast<std::size_t>(fake::CmdCursize() - len));
@@ -680,13 +683,88 @@ void Test_ReserveParksEveryInsert() {
     char i[] = "echo ins\n";
     char p[] = "echo app\n";
     cmdpark_CbufAddText(a, &CountingAdd);
-    CHECK(cmdpark::Take(i), "InsertText path was not parked");
+    CHECK(cmdpark::TakeInsert(i), "InsertText path was not parked");
     cmdpark_CbufExecuteText(1, i, &CountingExecText);
     cmdpark_CbufExecuteText(2, p, &CountingExecText);
     CHECK(g_addCalls == 0, "insert leaked into cmd_text (%d calls)", g_addCalls);
     CHECK(cmdpark::ParkBytes() > 0, "park empty after reserved inserts");
     cmdpark_CbufExecuteText(0, a, &CountingExecText);
     CHECK(g_addCalls == 1, "EXEC_NOW was parked");
+}
+
+void Test_ParkFailureFallsBackToEngine() {
+    ResetCvars();
+    SetCvar("_sofbuddy_cmdpark_strict", 1);
+    g_sim = Sim();
+    g_run = Run();
+    cmdpark::FreePark();
+    cmdpark::g = cmdpark::State();
+    fake::ClearCommands();
+    fake::SvState() = 2;
+    fake::SvsInit() = 1;
+    fake::Realtime() = 200000;
+    fake::SvTime() = static_cast<std::uint32_t>(fake::Realtime()) + 100;
+
+    int msec = 1;
+    cmdpark_QcommonFrame(msec);
+    std::string huge(0x20001, 'x');
+    huge.push_back('\n');
+    g_addCalls = 0;
+    char* text = &huge[0];
+    // The side store cannot grow that far. Take must say no, and the caller
+    // must hand the text to the engine instead of silently dropping it.
+    CHECK(!cmdpark::Take(text), "oversize text was reported as parked");
+    cmdpark_CbufAddText(text, &CountingAdd);
+    CHECK(g_addCalls == 1, "engine fallback did not run for oversize text");
+    CHECK(cmdpark::ParkBytes() == 0, "oversize text entered the park");
+}
+
+void Test_InsertKeepsItsPlaceInPark() {
+    ResetCvars();
+    SetCvar("_sofbuddy_cmdpark_strict", 1);
+    g_sim = Sim();
+    g_run = Run();
+    cmdpark::FreePark();
+    cmdpark::g = cmdpark::State();
+    fake::ClearCommands();
+    fake::SvState() = 2;
+    fake::SvsInit() = 1;
+    fake::Realtime() = 200000;
+    fake::SvTime() = static_cast<std::uint32_t>(fake::Realtime()) + 100;
+
+    int msec = 1;
+    cmdpark_QcommonFrame(msec);
+    char a[] = "alpha\n";
+    char b[] = "beta\n";
+    CHECK(cmdpark::Take(a), "append was not parked");
+    CHECK(cmdpark::TakeInsert(b), "insert was not parked");
+    // The engine's Cbuf_InsertText puts `b` before `a`. The park must do the
+    // same, or exec/alias bodies would run after the commands they precede.
+    CHECK(cmdpark::ParkBytes() > 0, "park empty");
+
+    cmdpark::g.measuring = true;
+    cmdpark::g.svTimeAtPre = fake::SvTime();
+    fake::SvTime() += 100;
+    cmdpark_SvFramePost(msec);
+
+    CHECK(fake::execOrder.size() == 2, "ran %zu commands", fake::execOrder.size());
+    if (fake::execOrder.size() == 2) {
+        CHECK(fake::execOrder[0] == "beta\n", "insert ran second: %s", fake::execOrder[0].c_str());
+        CHECK(fake::execOrder[1] == "alpha\n", "append ran first: %s", fake::execOrder[1].c_str());
+    }
+}
+
+void Test_LevelChangeDetectionIsCaseInsensitive() {
+    CHECK(cmdpark::TextHasLevelChange("MAP dm/foo\n", 11), "uppercase map missed");
+    CHECK(cmdpark::TextHasLevelChange("Gamemap dm/foo\n", 15), "mixed-case gamemap missed");
+    CHECK(!cmdpark::TextHasLevelChange("maple dm/foo\n", 13), "maple was treated as map");
+    const char* quoted = "say \";map dm/foo\"\n";
+    CHECK(!cmdpark::TextHasLevelChange(quoted, static_cast<int>(std::strlen(quoted))),
+          "quoted ;map was treated as a level change");
+    const char* after_quote = "echo hi; map dm/foo\n";
+    CHECK(cmdpark::TextHasLevelChange(after_quote,
+                                      static_cast<int>(std::strlen(after_quote))),
+          "map after an unquoted semicolon was missed");
 }
 
 void Test_LevelChangeDoesNotWaitOnPark() {
@@ -708,7 +786,7 @@ void Test_LevelChangeDoesNotWaitOnPark() {
     char backlog[] = "echo parked\n";
     CHECK(cmdpark::Take(backlog), "backlog insert was not parked");
     const int parked = cmdpark::ParkBytes();
-    char mapcmd[] = ";map @real@ #_sp_sv_info_map_next;";
+    char mapcmd[] = ";map @real@ #_sp_sv_info_map_next;\n";
     CHECK(!cmdpark::Take(mapcmd), "map insert was parked");
     CHECK(cmdpark::ParkBytes() == parked, "map bytes entered the park");
     char rot[] = "echo rotate\n";
@@ -717,23 +795,28 @@ void Test_LevelChangeDoesNotWaitOnPark() {
 
     cmdpark_ReadPacketsPre();
     char later[] = "echo later\n";
-    CHECK(cmdpark::Take(later), "insert after the burst was not parked");
+    CHECK(!cmdpark::Take(later), "insert after the map was still parked");
     cmdpark_ReadPacketsPost();
 
-    // What InsertText does once Take refuses: rotate in front of the map line.
+    // What InsertText does once Take refuses: rotate in front of the map line,
+    // and the post-map insert appends behind it exactly as stock Cbuf_AddText.
     const int rn = static_cast<int>(std::strlen(rot));
     const int mn = static_cast<int>(std::strlen(mapcmd));
+    const int ln = static_cast<int>(std::strlen(later));
     std::memcpy(fake::cmdBuf, rot, static_cast<std::size_t>(rn));
     std::memcpy(fake::cmdBuf + rn, mapcmd, static_cast<std::size_t>(mn));
-    fake::CmdCursize() = rn + mn;
+    std::memcpy(fake::cmdBuf + rn + mn, later, static_cast<std::size_t>(ln));
+    fake::CmdCursize() = rn + mn + ln;
 
     int msec = 1;
     cmdpark_QcommonFrame(msec);
     cmdpark_CbufExecute(&FakeCbufOriginal);
-    CHECK(g_run.cmdsRun == 2, "level change did not drain (%d)", g_run.cmdsRun);
+    // The older park (backlog + later) is moved ahead of the map line, so all
+    // four commands run in one drain and the park is empty before the map.
+    CHECK(g_run.cmdsRun == 4, "level change did not drain (%d)", g_run.cmdsRun);
     CHECK(fake::CmdCursize() == 0, "map line still queued");
     CHECK(cmdpark::g.defers == 0, "level change was moved aside");
-    CHECK(cmdpark::ParkBytes() > parked, "backlog was pulled into the map drain");
+    CHECK(cmdpark::ParkBytes() == 0, "park not flushed before the map");
 }
 
 void Test_StrictRunsNothingBetweenTicks() {
@@ -869,6 +952,15 @@ void Test_HoldArmedRespectsMaster() {
     cmdpark::g.cfg = cmdpark::ReadConfig();
     CHECK(cmdpark::HoldArmed(), "not armed with strict+reserve while enabled");
 
+    // Client stringcmds are parked whenever the module is enabled, so the
+    // post-tick valve must also be armed with strict/reserve both zero.
+    SetCvar("_sofbuddy_cmdpark_strict", 0);
+    SetCvar("_sofbuddy_cmdpark_reserve_ms", 0);
+    cmdpark::g.cfg = cmdpark::ReadConfig();
+    CHECK(cmdpark::HoldArmed(), "not armed for always-parked client stringcmds");
+
+    SetCvar("_sofbuddy_cmdpark_strict", 1);
+    SetCvar("_sofbuddy_cmdpark_reserve_ms", 5);
     SetCvar("_sofbuddy_cmdpark", 0);
     cmdpark::g.cfg = cmdpark::ReadConfig();
     CHECK(!cmdpark::HoldArmed(), "armed with _sofbuddy_cmdpark 0");
@@ -908,6 +1000,9 @@ int main() {
     Test_DrainsAreNeverSplit();
     Test_StartGateIsBounded();
     Test_ReserveParksEveryInsert();
+    Test_ParkFailureFallsBackToEngine();
+    Test_InsertKeepsItsPlaceInPark();
+    Test_LevelChangeDetectionIsCaseInsensitive();
     Test_LevelChangeDoesNotWaitOnPark();
     Test_StrictRunsNothingBetweenTicks();
     Test_NestedDrainRunsWhole();

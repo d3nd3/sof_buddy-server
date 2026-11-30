@@ -57,6 +57,7 @@ struct Clock {
 struct State {
     Clock clock;
     bool  ready = false;
+    bool  checked = false;
     Config cfg;
     double frameEntryMs = 0.0;
     int    frameEntryEngineMs = 0;
@@ -102,8 +103,9 @@ int EngineNowMs() {
 }
 
 void EnsureReady() {
-    if (g.ready)
+    if (g.ready || g.checked)
         return;
+    g.checked = true;
     InitCvars();
     g.clock.Init();
     g.ready = g.clock.Ready() && EngineReady();

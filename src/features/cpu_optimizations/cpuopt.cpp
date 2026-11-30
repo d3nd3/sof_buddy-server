@@ -21,7 +21,7 @@ void* CpuOpt_MasterCvar() {
 
 void* CpuOpt_StrictCvar() {
     if (!g_strictCv)
-        g_strictCv = Buddy_GetEngineCvar("_sofbuddy_cmdpark_strict", "1", 1, nullptr);
+        g_strictCv = Buddy_GetEngineCvar("_sofbuddy_cmdpark_strict", "0", 1, nullptr);
     return g_strictCv;
 }
 
@@ -30,7 +30,7 @@ bool CpuOpt_Enabled() {
 }
 
 bool CpuOpt_Strict() {
-    return CpuOpt_Enabled() && Buddy_ReadCvarValue(CpuOpt_StrictCvar(), 1.0f) != 0.0f;
+    return CpuOpt_Enabled() && Buddy_ReadCvarValue(CpuOpt_StrictCvar(), 0.0f) != 0.0f;
 }
 
 CpuOptFatalFn& CpuOpt_OnFatal() {

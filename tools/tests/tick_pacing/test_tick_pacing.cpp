@@ -144,6 +144,7 @@ HMODULE GetModuleHandleA(const char* name) {
 }
 
 void FakeKernelSleep(DWORD) {}
+void FakeForeignSleep(DWORD) {}
 
 FARPROC GetProcAddress(HMODULE, const char* name) {
     if (name && std::strcmp(name, "Sleep") == 0)
@@ -996,12 +997,21 @@ void Test_SleepSkipGate() {
     CHECK(tickpace::SleepGate_ShouldSkip(1, site) == false, "Sleep(1) skipped while loading");
     fake::SvState() = 2;
 
-    // Install writes the gate into the IAT slot, remove restores Sleep.
-    tickpace::SleepGate_Install();
+    // Install writes the gate into the IAT slot, remove restores the exact
+    // pointer that was there before (not merely kernel32's Sleep).
     void** slot = reinterpret_cast<void**>(fake::image + 0x11114C);
+    *slot = reinterpret_cast<void*>(&FakeKernelSleep);
+    tickpace::SleepGate_Install();
     CHECK(*slot != reinterpret_cast<void*>(&FakeKernelSleep), "install left stock Sleep in place");
     tickpace::SleepGate_Remove();
     CHECK(*slot == reinterpret_cast<void*>(&FakeKernelSleep), "remove did not restore Sleep");
+
+    // A foreign IAT hook must never be clobbered.
+    *slot = reinterpret_cast<void*>(&FakeForeignSleep);
+    tickpace::SleepGate_Install();
+    CHECK(*slot == reinterpret_cast<void*>(&FakeForeignSleep),
+          "install overwrote a foreign Sleep hook");
+    *slot = reinterpret_cast<void*>(&FakeKernelSleep);
 
     SetCvar("_sofbuddy_tickpace_spin_ms", 0);
 }

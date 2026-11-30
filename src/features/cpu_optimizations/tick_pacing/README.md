@@ -156,8 +156,9 @@ only. This replaced the old `SpinToBoundary` busy-wait, which held the main
 thread inside `SvFramePre` (after the drain, before `SV_ReadPackets`) and
 clumped client packets for the whole spin.
 
-Command-buffer hold / parking is **`cmdtext_parking`**
-(`_sofbuddy_cmdpark_reserve_ms`). This module does not touch `Cbuf_Execute`.
+Command-buffer hold / parking is the opt-in **`cmdtext_parking`** module
+(`_sofbuddy_cmdpark`, then `_sofbuddy_cmdpark_reserve_ms`). This module does
+not touch `Cbuf_Execute`.
 
 ## Cvars
 
@@ -168,7 +169,7 @@ Command-buffer hold / parking is **`cmdtext_parking`**
 | `_sofbuddy_tickpace` | 1 | Master for drain-boundary skip, settle, and spin skip. `0` = those off. Also off if `_sofbuddy_cpuopt 0`. Park backlog skip is separate (`cmdtext_parking`). |
 | `_sofbuddy_tickpace_settle` | 1 | With tickpace on: on straddling drains, credit `untilAfterMsec` into `msec` so the tick fires this frame. Unwind from the next sample. `0` = skip-sleep only. |
 | `_sofbuddy_tickpace_spin_ms` | 2 | With tickpace on: skip WinMain's `Sleep(1)` when the tick is due within this many ms. Cap 20. `0` = off. |
-| `_sofbuddy_cmdpark_strict` | 1 | Folder-wide. Fatal here: highclamp / lowclamp (not map-load settle) |
+| `_sofbuddy_cmdpark_strict` | 0 | Folder-wide. When set, highclamp / lowclamp (not map-load settle) are reported/quittable |
 
 **Gauges** (read-only; the DLL writes them):
 

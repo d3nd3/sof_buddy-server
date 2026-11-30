@@ -94,7 +94,7 @@ void InitCvars() {
     g_outFillMax.Bind("_sofbuddy_cmdpark_cbuf_fill_max");
 
     if (!g_cvEnabled)
-        g_cvEnabled = Buddy_GetEngineCvar("_sofbuddy_cmdpark", "1", kCvarFlagArchive, nullptr);
+        g_cvEnabled = Buddy_GetEngineCvar("_sofbuddy_cmdpark", "0", kCvarFlagArchive, nullptr);
     if (!g_cvReserveMs)
         g_cvReserveMs = Buddy_GetEngineCvar("_sofbuddy_cmdpark_reserve_ms", "0", kCvarFlagArchive, nullptr);
     if (!g_cvFixedtime)
@@ -106,11 +106,14 @@ void InitCvars() {
 }
 
 int FoldMsec(int msec) {
+    // Mirror Qcommon_frame @0x2001F7C0 exactly: a nonzero fixedtime wins,
+    // otherwise a nonzero timescale multiplies (engine clamps the result to
+    // at least 1 ms), otherwise the raw sample is used.
     const float fixed = Buddy_ReadCvarValue(g_cvFixedtime, 0.0f);
-    if (fixed > 0.0f)
+    if (fixed != 0.0f)
         return static_cast<int>(fixed);
     const float timescale = Buddy_ReadCvarValue(g_cvTimescale, 1.0f);
-    if (timescale > 0.0f) {
+    if (timescale != 0.0f) {
         int folded = static_cast<int>(static_cast<float>(msec) * timescale);
         return folded < 1 ? 1 : folded;
     }
@@ -119,7 +122,7 @@ int FoldMsec(int msec) {
 
 Config ReadConfig() {
     Config c;
-    c.enabled    = CpuOpt_Enabled() && Buddy_ReadCvarValue(g_cvEnabled, 1.0f) != 0.0f;
+    c.enabled    = CpuOpt_Enabled() && Buddy_ReadCvarValue(g_cvEnabled, 0.0f) != 0.0f;
     c.strict     = CpuOpt_Strict();
     c.reserveMs  = Buddy_ReadCvarValue(g_cvReserveMs, 0.0f);
     if (!(c.reserveMs > 0.0f)) c.reserveMs = 0.0f;

@@ -44,9 +44,36 @@ constexpr unsigned kRvaWinMainSleepRet = 0x663A5;  // past `call ds:Sleep`
 
 typedef void(WINAPI* SleepFn)(DWORD);
 
+void WINAPI SleepGate(DWORD ms);
+
 SleepFn g_origSleep = nullptr;
 void** g_slot = nullptr;
-bool g_installed = false;
+void*  g_originalSlot = nullptr;
+bool   g_installed = false;
+
+/** True when p lies in this DLL's loaded image. Used to recognise a gate left
+ *  behind by a previous generation (spsv unloads/reloads us) while leaving a
+ *  third-party IAT hook untouched. */
+bool InOurImage(const void* p) {
+    if (!p)
+        return false;
+    MEMORY_BASIC_INFORMATION self = {};
+    if (VirtualQuery(reinterpret_cast<const void*>(&SleepGate), &self, sizeof(self)) == 0)
+        return false;
+    const auto addr = reinterpret_cast<std::uintptr_t>(p);
+    const auto base = reinterpret_cast<std::uintptr_t>(self.AllocationBase);
+    const auto end  = base + self.RegionSize;
+    return addr >= base && addr < end;
+}
+
+bool MappedCode(const void* p) {
+    if (!p)
+        return false;
+    MEMORY_BASIC_INFORMATION mbi = {};
+    if (VirtualQuery(p, &mbi, sizeof(mbi)) == 0 || mbi.State != MEM_COMMIT)
+        return false;
+    return !(mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD));
+}
 
 HMODULE SleepGateExeMod() {
     if (HMODULE h = GetModuleHandleA("SoF.exe"))
@@ -166,10 +193,30 @@ void SleepGate_Install() {
         PrintOut(PRINT_BAD, "[tick_pacing] sleep gate: kernel32 Sleep not found - off\n");
         return;
     }
-    g_origSleep = reinterpret_cast<SleepFn>(realSleep);
+    // Wine/Windows may bind the IAT to kernelbase's Sleep while kernel32's
+    // export is only a forwarder. Both are stock, neither is a foreign hook.
+    HMODULE kernelbase = GetModuleHandleA("kernelbase");
+    void* realSleepBase = kernelbase
+        ? reinterpret_cast<void*>(GetProcAddress(kernelbase, "Sleep"))
+        : nullptr;
+    // Never clobber another module's IAT hook. A previous generation of this
+    // DLL is recognised by its address range and is safe to replace; anything
+    // else leaves the feature off.
+    void* current = *slot;
+    const bool stockSleep = current == realSleep ||
+                            (realSleepBase && current == realSleepBase);
+    if (!stockSleep && !InOurImage(current) && MappedCode(current)) {
+        PrintOut(PRINT_BAD,
+                 "[tick_pacing] sleep gate: IAT slot already hooked (%p) - off\n",
+                 current);
+        return;
+    }
+    g_originalSlot = current;
+    g_origSleep = reinterpret_cast<SleepFn>(stockSleep ? current : realSleep);
     g_slot = slot;
     if (!WriteSlot(slot, reinterpret_cast<void*>(&SleepGate))) {
         PrintOut(PRINT_BAD, "[tick_pacing] sleep gate: patch failed - off\n");
+        g_originalSlot = nullptr;
         g_origSleep = nullptr;
         g_slot = nullptr;
         return;
@@ -182,9 +229,16 @@ void SleepGate_Remove() {
         return;
     HMODULE kernel = GetModuleHandleA("kernel32");
     void* realSleep = kernel ? reinterpret_cast<void*>(GetProcAddress(kernel, "Sleep")) : nullptr;
-    if (realSleep)
-        WriteSlot(g_slot, realSleep);
+    void* restore = g_originalSlot;
+    // A stale gate from a previous generation of this DLL points into our
+    // (possibly remapped) image; restore the real Sleep instead. A foreign
+    // hook is preserved exactly.
+    if (!restore || !MappedCode(restore) || InOurImage(restore))
+        restore = realSleep;
+    if (restore)
+        WriteSlot(g_slot, restore);
     g_installed = false;
+    g_originalSlot = nullptr;
     g_origSleep = nullptr;
     g_slot = nullptr;
 }

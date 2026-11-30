@@ -106,7 +106,7 @@ std::int64_t Qpc() {
 void cbufinsert_InsertText(char* text, detour_Cbuf_InsertText::tCbuf_InsertText original) {
     using namespace cbufinsert;
 
-    if (cmdpark::Take(text))
+    if (cmdpark::TakeInsert(text))
         return;
 
     EnsureReady();

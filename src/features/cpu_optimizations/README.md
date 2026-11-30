@@ -37,7 +37,7 @@ only skip install at `GameDllLoaded`).
 | `cmd_cost` | per-handler timing (lazy wrap) + spin; `sofbuddy_cmdcost_addons` static `.func` model; `sofbuddy_cmdcost_{events,usercmds,timers}` live sofplus introspection | `_sofbuddy_cmdcost 0` |
 | `tick_pacing` | skip Sleep(1) when a drain hid the tick boundary; straddle settle | `_sofbuddy_tickpace 1` |
 | `qpc_timer` | QPC `Sys_Milliseconds` (independent of cpuopt/tickpace) | `_sofbuddy_qpc 1` |
-| `cmdtext_parking` | park all `cmd_text` inserts in the reserve window; drip after the tick | `_sofbuddy_cmdpark 1` |
+| `cmdtext_parking` | park all `cmd_text` inserts in the reserve window; drip after the tick | `_sofbuddy_cmdpark 0` (opt-in) |
 | `hash_lookup` | hash maps for cvar / command / alias lists | `_sofbuddy_hashmap 1` (load-time) |
 | `cbuf_insert` | in-place `Cbuf_InsertText` instead of zone round-trip | `_sofbuddy_cbuf_insert 1` |
 | `zpool` | zone allocator recycle | `_sofbuddy_zpool 0` (load-time) |
@@ -52,7 +52,7 @@ live there and in the root README; this table is **settings only**.
 | cvar | default | when | what it does |
 |---|---|---|---|
 | `_sofbuddy_cpuopt` | 1 | live | Master. `0` disables every module below (hashmap/zpool only at `GameDllLoaded`) |
-| `_sofbuddy_cmdpark_strict` | 1 | live | Tick over console: park all inter-tick inserts, move every pre-frame queue aside, run everything post-tick. **Highclamp** / **lowclamp** violations log one console line |
+| `_sofbuddy_cmdpark_strict` | 0 | live | Tick over console: park all inter-tick inserts, move every pre-frame queue aside, run everything post-tick. **Highclamp** / **lowclamp** violations log one console line. Only meaningful with `_sofbuddy_cmdpark 1` |
 | `_sofbuddy_strict_exit` | 0 | live | Quit on a strict violation instead of logging and continuing |
 
 **`tick_pacing`**
@@ -73,7 +73,7 @@ live there and in the root README; this table is **settings only**.
 
 | cvar | default | when | what it does |
 |---|---|---|---|
-| `_sofbuddy_cmdpark` | 1 | live | Park inserts in the reserve window; drip after the tick |
+| `_sofbuddy_cmdpark` | 0 | live | Opt-in: park inserts in the reserve window; drip after the tick |
 | `_sofbuddy_cmdpark_reserve_ms` | 0 | live | ms cushion before the tick. `0` = stock inserts |
 
 **`cmd_cost`**
@@ -120,8 +120,10 @@ Work in this order. Do not skip measurement.
 2. **Protect the tick.** Leave `_sofbuddy_tickpace 1`. Raise `reserve_ms`
    from 0 only while `cbuf_max` is small (under ~10 ms).
    A 30 ms drain cannot be scheduled off a 100 ms boundary.
-3. **Park inserts near the tick.** `_sofbuddy_cmdpark 1`. Client `.COMMAND` /
-   stringcmd wait until after the tick. Strict parks every inter-tick insert.
+3. **Park inserts near the tick.** `_sofbuddy_cmdpark 1` is opt-in. Client
+   `.COMMAND` / stringcmd wait until after the tick. Strict parks every
+   inter-tick insert. Leave it off until the server has been validated without
+   it; it deliberately changes command order/timing.
 4. **Cut dictionary cost.** `_sofbuddy_hashmap 1` by default (load-time).
    sofplus does thousands of list walks per tick; this is the usual win after
    pacing. `+set 0` to skip.

@@ -43,7 +43,7 @@ Watched g_watched[] = {
     {"dedicated", "0", 0, "1 = dedicated server; spin/hold paths only live here"},
     {"_sofbuddy_cpuopt", "1", kCvarFlagArchive, "master switch; 0 disables modules below (qpc_timer is independent)"},
     {"_sofbuddy_strict_exit", "0", kCvarFlagArchive, "quit on a strict violation (default: log + file, keep running)"},
-    {"_sofbuddy_cmdpark_strict", "1", kCvarFlagArchive, "parks all inter-tick inserts; execution post-tick only; clamp violations logged"},
+    {"_sofbuddy_cmdpark_strict", "0", kCvarFlagArchive, "parks all inter-tick inserts; execution post-tick only; clamp violations logged"},
     {nullptr, "[tick_pacing]", 0, nullptr},
     {"_sofbuddy_tickpace", "1", kCvarFlagArchive, "drain-boundary skip + settle + spin (not park backlog)"},
     {"_sofbuddy_tickpace_settle", "1", kCvarFlagArchive, "with tickpace on: credit untilAfterMsec on straddle"},
@@ -53,7 +53,7 @@ Watched g_watched[] = {
     {"_sofbuddy_tickpace_saved", "0", kCvarFlagNoSet, "times a drain hid the tick boundary and Sleep(1) was skipped"},
     {"_sofbuddy_tickpace_late_avg", "0", kCvarFlagNoSet, "typical tick lateness, rolling mean (ms)"},
     {nullptr, "[cmdtext_parking]", 0, nullptr},
-    {"_sofbuddy_cmdpark", "1", kCvarFlagArchive, "park inserts near the tick, drip one chunk per safe sub-tick"},
+    {"_sofbuddy_cmdpark", "0", kCvarFlagArchive, "park inserts near the tick, drip one chunk per safe sub-tick"},
     {"_sofbuddy_cmdpark_reserve_ms", "0", kCvarFlagArchive, "strict-style protection within this many ms of the tick"},
     {"_sofbuddy_cmdpark_cbuf_last", "0", kCvarFlagNoSet, "last tick drain wall time (ms)"},
     {"_sofbuddy_cmdpark_cbuf_max", "0", kCvarFlagNoSet, "worst single drain (ms)"},
@@ -133,7 +133,7 @@ const char* LiveTag(const char* name, float value) {
     if (std::strcmp(name, "_sofbuddy_cmdpark_reserve_ms") == 0) {
         if (!(value > 0.0f))
             return "  (window off)";
-        if (cpuopt == 0.0f || Val("_sofbuddy_cmdpark", 1.0f) == 0.0f)
+        if (cpuopt == 0.0f || Val("_sofbuddy_cmdpark", 0.0f) == 0.0f)
             return "  (idle: cmdpark off)";
         return ded == 0.0f ? "  (idle: dedicated-only)" : "  (active)";
     }
