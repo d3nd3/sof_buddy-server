@@ -118,7 +118,7 @@ The `cpu_optimizations` rows (`_sofbuddy_cpuopt`, `_sofbuddy_cmdpark*`,
 `_sofbuddy_example_enabled` never ships.
 
 `clamp_monitor` has no on/off switch — it is pure measurement and always
-active when built in. `_sofbuddy_cmdcost` defaults on; handlers are only patched
+active when built in. `_sofbuddy_cmdcost` is opt-in; handlers are only patched
 while live timing is enabled (`1`), and spin/bench never leaves wraps installed.
 set `1` to time handlers without touching tick pacing.
 
@@ -181,7 +181,7 @@ Times each `Cmd_ExecuteString` against the sofplus command catalog (from
 `sofplus-cursor-rules`). `cmdcost::PredictMs()` is the EMA after four samples
 — unused by tick pacing yet.
 
-**Settings** (you set these): `_sofbuddy_cmdcost` (default `1`; set `0` to disable live timing and unwrap).
+**Settings** (you set these): `_sofbuddy_cmdcost` (default `0`; set `1` to enable live timing and wrap handlers).
 
 **Gauges** (read-only; the DLL writes them): `_sofbuddy_cmdcost_max` / `_name`,
 `_sofbuddy_cmdcost_ema` / `_ema_name`, `_sofbuddy_cmdcost_n`.

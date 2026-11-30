@@ -10,7 +10,7 @@ Cheap handlers are batch-measured with **spin** (Wine QPC quantum is ~15.6 ms;
 single-call samples read as zero). A static **addons** pass estimates min/avg/max
 cost from every `<user>/sofplus/addons/*.func` file.
 
-**On by default** (`_sofbuddy_cmdcost 1`). Handlers are **not** patched until
+**Off by default** (`_sofbuddy_cmdcost 0`). Handlers are **not** patched until
 live timing is on; spin and addons never leave trampolines installed.
 
 ## Why
@@ -268,7 +268,7 @@ Captured matrix: `tools/tests/cmd_cost/results_strlen.txt`.
 
 | cvar | default | what it does |
 |---|---|---|
-| `_sofbuddy_cmdcost` | `1` | `ARCHIVE`. `1` = live handler timing (patch on first cmd). `0` = off, unwrap now |
+| `_sofbuddy_cmdcost` | `0` | `ARCHIVE`. `1` = live handler timing (patch on first cmd). `0` = off, unwrap now |
 
 Requires `_sofbuddy_cpuopt 1` (folder master).
 

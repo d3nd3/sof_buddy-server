@@ -34,7 +34,7 @@ only skip install at `GameDllLoaded`).
 | Module | Role | Default |
 |---|---|---|
 | `clamp_monitor` | highclamp / lowclamp gauges | always on when built |
-| `cmd_cost` | per-handler timing (lazy wrap) + spin; `sofbuddy_cmdcost_addons` static `.func` model; `sofbuddy_cmdcost_{events,usercmds,timers}` live sofplus introspection | `_sofbuddy_cmdcost 1` |
+| `cmd_cost` | per-handler timing (lazy wrap) + spin; `sofbuddy_cmdcost_addons` static `.func` model; `sofbuddy_cmdcost_{events,usercmds,timers}` live sofplus introspection | `_sofbuddy_cmdcost 0` |
 | `tick_pacing` | skip Sleep(1) when a drain hid the tick boundary; straddle settle | `_sofbuddy_tickpace 1` |
 | `qpc_timer` | QPC `Sys_Milliseconds` (independent of cpuopt/tickpace) | `_sofbuddy_qpc 1` |
 | `cmdtext_parking` | park all `cmd_text` inserts in the reserve window; drip after the tick | `_sofbuddy_cmdpark 1` |
@@ -80,7 +80,7 @@ live there and in the root README; this table is **settings only**.
 
 | cvar | default | when | what it does |
 |---|---|---|---|
-| `_sofbuddy_cmdcost` | 1 | live | Handler timing when `1` (wrap on demand). `0` = no patch. Console: `sofbuddy_cmdcost_{dump,reset,wrap,spin,spinall,slots,addons,events,usercmds,timers}` (aliases: `events`, `usercmds`, `timers`) |
+| `_sofbuddy_cmdcost` | 0 | live | Handler timing when `1` (wrap on demand). `0` = no patch. Console: `sofbuddy_cmdcost_{dump,reset,wrap,spin,spinall,slots,addons,events,usercmds,timers}` (aliases: `events`, `usercmds`, `timers`) |
 
 **`clamp_monitor`** (always measuring when built)
 

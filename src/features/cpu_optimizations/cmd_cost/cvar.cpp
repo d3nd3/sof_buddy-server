@@ -49,7 +49,7 @@ void InitCvars() {
     g_emaName.Bind("_sofbuddy_cmdcost_ema_name");
     g_n.Bind("_sofbuddy_cmdcost_n");
     if (!g_on)
-        g_on = Buddy_GetEngineCvar("_sofbuddy_cmdcost", "1", kArchive, nullptr);
+        g_on = Buddy_GetEngineCvar("_sofbuddy_cmdcost", "0", kArchive, nullptr);
 }
 
 bool Enabled() {

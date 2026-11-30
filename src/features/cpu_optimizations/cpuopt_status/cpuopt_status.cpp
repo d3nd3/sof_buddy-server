@@ -73,7 +73,7 @@ Watched g_watched[] = {
     {"_sofbuddy_lowclamp_gained_ms", "0", kCvarFlagNoSet, "total time invented by lowclamps (ms)"},
     {"_sofbuddy_lowclamp_worst", "0", kCvarFlagNoSet, "worst single lowclamp jump (ms)"},
     {nullptr, "[cmd_cost]", 0, nullptr},
-    {"_sofbuddy_cmdcost", "1", kCvarFlagArchive, "live handler timing when 1 (wrap on demand)"},
+    {"_sofbuddy_cmdcost", "0", kCvarFlagArchive, "live handler timing when 1 (wrap on demand)"},
     {"_sofbuddy_cmdcost_max", "0", kCvarFlagNoSet, "worst single sample (ms)"},
     {"_sofbuddy_cmdcost_name", "0", kCvarFlagNoSet, "which command gave it"},
     {"_sofbuddy_cmdcost_ema", "0", kCvarFlagNoSet, "highest per-name average (ms)"},
