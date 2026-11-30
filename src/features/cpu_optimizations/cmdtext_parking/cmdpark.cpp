@@ -621,7 +621,9 @@ extern "C" int cmdpark_CmdExecuteStringBody(char* text, CmdExecuteFn original) {
         // that queue so it survives the same way.
         if (g.parkLen > 0 && !FlushParkAfterCmdText())
             PrintOut(PRINT_BAD, "[cmdpark] park did not fit before direct map\n");
-        if (!g.inCbuf && MapRestartPending())
+        // Return through the naked stub even inside a drain: the stub jumps
+        // to the engine entry and discards this frame before map can unload us.
+        if (MapRestartPending())
             return 1;
     }
 #ifdef SOF_FEATURE_CPU_OPTIMIZATIONS

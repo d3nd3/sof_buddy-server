@@ -767,6 +767,38 @@ void Test_LevelChangeDetectionIsCaseInsensitive() {
           "map after an unquoted semicolon was missed");
 }
 
+void CountingCmdExec(char*) { ++g_addCalls; }
+
+void Test_DirectMapInsideDrainLeavesShim() {
+    ResetCvars();
+    cmdpark::g = cmdpark::State();
+    fake::ClearCommands();
+    fake::SvState() = 2;
+    fake::SvsInit() = 1;
+    fake::Realtime() = 200000;
+    fake::SvTime() = static_cast<std::uint32_t>(fake::Realtime()) + 100;
+
+    cmdpark::SetMapRestartProbe([] { return true; });
+    g_addCalls = 0;
+    cmdpark::g.inCbuf = true;
+    char mapcmd[] = "map dm/foo\n";
+    // A command handler can call Cmd_ExecuteString directly while a drain is
+    // running. If the map restarts the game DLL, every shim frame must be
+    // unwound before it unloads; the body must ask the naked stub to tail-call
+    // the engine entry rather than calling it here.
+    const int rc = cmdpark_CmdExecuteStringBody(mapcmd, &CountingCmdExec);
+    CHECK(rc == 1, "direct map inside a drain did not unwind");
+    CHECK(g_addCalls == 0, "direct map ran through the shim frame");
+
+    char plain[] = "echo hi\n";
+    const int rc2 = cmdpark_CmdExecuteStringBody(plain, &CountingCmdExec);
+    CHECK(rc2 == 0, "ordinary command was not run");
+    CHECK(g_addCalls == 1, "ordinary command did not reach the engine");
+
+    cmdpark::SetMapRestartProbe(nullptr);
+    cmdpark::g.inCbuf = false;
+}
+
 void Test_LevelChangeDoesNotWaitOnPark() {
     ResetCvars();
     SetCvar("_sofbuddy_cmdpark_strict", 1);
@@ -1003,6 +1035,7 @@ int main() {
     Test_ParkFailureFallsBackToEngine();
     Test_InsertKeepsItsPlaceInPark();
     Test_LevelChangeDetectionIsCaseInsensitive();
+    Test_DirectMapInsideDrainLeavesShim();
     Test_LevelChangeDoesNotWaitOnPark();
     Test_StrictRunsNothingBetweenTicks();
     Test_NestedDrainRunsWhole();
