@@ -34,3 +34,8 @@ bool Gamepark_HandleClientCommand(void* ent, int slot1, const char* cmd, int spl
 /// Master switch (_sofbuddy_gamepark, default 1). When off, nothing is
 /// recorded and no transfer ever fires.
 bool Gamepark_IsEnabled();
+
+/// Detach-time teardown: hands the engine back ownership of every
+/// cvar_t.string this sub-feature repointed into its own buffers. Called
+/// from Profiles_Shutdown.
+void Gamepark_ShutdownCvars();

@@ -371,6 +371,75 @@ extern "C" __declspec(dllexport) HMODULE Buddy_GetGameDllHandle(void)
 	return g_hGameDll;
 }
 
+/* Commands registered by this shim keep the engine's cmd_function_t node, but
+ * Cmd_AddCommand stores the caller's name pointer and the command function
+ * pointer. Both live in this image. spsv can FreeLibrary/reload the shim
+ * between game restarts, so a node left in cmd_functions would point into
+ * unmapped memory; the next console scan would fault. Remove every command
+ * whose name literal is ours before this image goes away. The next generation
+ * registers them again from scratch. */
+static bool ShimOwnsPointer(const void* p)
+{
+	if (!g_hShim || !p)
+		return false;
+	const auto *dos = static_cast<const IMAGE_DOS_HEADER *>(static_cast<const void *>(g_hShim));
+	if (!dos || dos->e_magic != IMAGE_DOS_SIGNATURE)
+		return false;
+	const auto *nt = reinterpret_cast<const IMAGE_NT_HEADERS *>(
+		reinterpret_cast<const char *>(dos) + dos->e_lfanew);
+	if (!nt || nt->Signature != IMAGE_NT_SIGNATURE)
+		return false;
+	const auto addr = reinterpret_cast<std::uintptr_t>(p);
+	const auto base = reinterpret_cast<std::uintptr_t>(g_hShim);
+	const auto end = base + nt->OptionalHeader.SizeOfImage;
+	return addr >= base && addr < end;
+}
+
+static void RemoveShimCommands()
+{
+	HMODULE exe = GetModuleHandleA("SoF.exe");
+	if (!exe)
+		exe = GetModuleHandleA("SoF-spsv.exe");
+	if (!exe)
+		return;
+
+	const auto *dos = static_cast<const IMAGE_DOS_HEADER *>(static_cast<const void *>(exe));
+	if (!dos || dos->e_magic != IMAGE_DOS_SIGNATURE)
+		return;
+	const auto *nt = reinterpret_cast<const IMAGE_NT_HEADERS *>(
+		reinterpret_cast<const char *>(dos) + dos->e_lfanew);
+	if (!nt || nt->Signature != IMAGE_NT_SIGNATURE)
+		return;
+	constexpr unsigned kCmdFunctionsRva = 0x241840;
+	constexpr unsigned kCmdRemoveRva = 0x191E0;
+	constexpr unsigned kCmdNextOfs = 0x00;
+	constexpr unsigned kCmdNameOfs = 0x04;
+	if (nt->OptionalHeader.SizeOfImage <= kCmdFunctionsRva + sizeof(void*) ||
+	    nt->OptionalHeader.SizeOfImage <= kCmdRemoveRva + 5)
+		return;
+
+	auto **head = reinterpret_cast<void **>(
+		reinterpret_cast<char *>(exe) + kCmdFunctionsRva);
+	auto remove = reinterpret_cast<void (__cdecl *)(const char *)>(
+		reinterpret_cast<char *>(exe) + kCmdRemoveRva);
+
+	// Collect first, then remove: unlinking frees the node, so walking while
+	// removing would need save/restore of the next pointer. The names are
+	// literals in this image and stay valid until the last remove call.
+	const char *names[512];
+	int count = 0;
+	for (void *node = *head; node && count < 512;
+	     node = *reinterpret_cast<void **>(static_cast<char *>(node) + kCmdNextOfs))
+	{
+		const char *name = *reinterpret_cast<const char **>(
+			static_cast<char *>(node) + kCmdNameOfs);
+		if (ShimOwnsPointer(name))
+			names[count++] = name;
+	}
+	for (int i = 0; i < count; ++i)
+		remove(names[i]);
+}
+
 BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID)
 {
 	if (reason == DLL_PROCESS_ATTACH)
@@ -379,7 +448,13 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID)
 	{
 		/* spsv FreeLibrary/reloads this DLL across game restarts. Undo our
 		 * patches now, otherwise the next generation inherits JMPs into
-		 * trampolines freed with this instance. */
+		 * trampolines freed with this instance.
+		 *
+		 * This must also run on process termination: the engine's cvar
+		 * teardown runs after DLL_PROCESS_DETACH, so output cvars that
+		 * repoint cvar_t.string into this image have to be handed back
+		 * before the engine frees them. */
+		RemoveShimCommands();
 		RestoreMapInProcess();
 		GetDetourSystem().RemoveAllDetours();
 #ifdef SOF_FEATURE_CPU_OPTIMIZATIONS

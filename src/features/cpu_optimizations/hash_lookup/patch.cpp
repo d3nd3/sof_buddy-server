@@ -63,6 +63,7 @@ const Site kSites[] = {
 constexpr unsigned kSiteCount = sizeof(kSites) / sizeof(kSites[0]);
 
 std::uint8_t   g_saved[kSiteCount][kMaxSiteLen];
+std::uint8_t   g_patch[kSiteCount][kMaxSiteLen];
 unsigned char* g_base = nullptr;
 bool           g_installed = false;
 
@@ -191,6 +192,7 @@ bool Install() {
             IndexReset();
             return false;
         }
+        std::memcpy(g_patch[i], buf, s.len);
     }
 
     g_base = base;
@@ -201,8 +203,20 @@ bool Install() {
 void Revert() {
     if (!g_installed || !g_base)
         return;
-    for (unsigned i = 0; i < kSiteCount; ++i)
-        WriteCode(g_base + kSites[i].rva, g_saved[i], kSites[i].len);
+    for (unsigned i = 0; i < kSiteCount; ++i) {
+        unsigned char* site = g_base + kSites[i].rva;
+        // Only undo the exact patch this instance installed. If another module
+        // hooked the same scan after us, restoring the stock bytes would
+        // silently destroy their hook (and their hook may already be the live
+        // one). Leave a site whose bytes are no longer ours alone.
+        if (std::memcmp(site, g_patch[i], kSites[i].len) != 0) {
+            PrintOut(PRINT_BAD,
+                     "[hash_lookup] %s: bytes changed under us - not restoring\n",
+                     kSites[i].name);
+            continue;
+        }
+        WriteCode(site, g_saved[i], kSites[i].len);
+    }
     g_installed = false;
     g_base = nullptr;
     IndexReset();

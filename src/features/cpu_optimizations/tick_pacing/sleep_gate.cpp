@@ -33,14 +33,18 @@
 #include <intrin.h>
 #endif
 
+#include <cstddef>
 #include <cstdint>
+#include <cstring>
 
 namespace tickpace {
 namespace {
 
-// IAT slot of Sleep in the engine image, and the WinMain return address.
+// IAT slot of Sleep in the engine image, the WinMain call that uses it, and
+// the return address past that call.
 constexpr unsigned kRvaSleepIAT = 0x11114C;      // ds:Sleep @0x2011114C
-constexpr unsigned kRvaWinMainSleepRet = 0x663A5;  // past `call ds:Sleep`
+constexpr unsigned kRvaWinMainSleepCall = 0x6639D;  // push 1 / call ds:Sleep
+constexpr unsigned kRvaWinMainSleepRet = 0x663A5;   // past `call ds:Sleep`
 
 typedef void(WINAPI* SleepFn)(DWORD);
 
@@ -81,6 +85,32 @@ HMODULE SleepGateExeMod() {
     if (HMODULE h = GetModuleHandleA("SoF-spsv.exe"))
         return h;
     return GetModuleHandleA(nullptr);
+}
+
+bool Readable(const void* p, std::size_t n) {
+    if (!p || n == 0)
+        return false;
+    MEMORY_BASIC_INFORMATION mbi = {};
+    if (VirtualQuery(p, &mbi, sizeof(mbi)) == 0 || mbi.State != MEM_COMMIT)
+        return false;
+    if (mbi.Protect & (PAGE_GUARD | PAGE_NOACCESS))
+        return false;
+    const auto addr = reinterpret_cast<std::uintptr_t>(p);
+    return addr + n <=
+           reinterpret_cast<std::uintptr_t>(mbi.BaseAddress) + mbi.RegionSize;
+}
+
+/** True when [rva, rva+len) is inside the module's mapped image. */
+bool RvaInImage(HMODULE mod, unsigned rva, unsigned len) {
+    const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(mod);
+    if (!Readable(dos, sizeof(*dos)) || dos->e_magic != IMAGE_DOS_SIGNATURE)
+        return false;
+    const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS*>(
+        reinterpret_cast<const char*>(dos) + dos->e_lfanew);
+    if (!Readable(nt, sizeof(*nt)) || nt->Signature != IMAGE_NT_SIGNATURE)
+        return false;
+    const DWORD size = nt->OptionalHeader.SizeOfImage;
+    return rva < size && len <= size - rva;
 }
 
 bool WritableDword(void* p) {
@@ -182,6 +212,19 @@ void SleepGate_Install() {
         PrintOut(PRINT_BAD, "[tick_pacing] sleep gate: engine module not found - off\n");
         return;
     }
+    // Do not trust the RVAs on an unrecognised image. The call-site bytes are
+    // the exact stock `push 1 / call ds:Sleep`; the IAT address is encoded in
+    // them. Without this, a different build could make us write a random
+    // writable dword that happens to sit at the same RVA.
+    static const unsigned char kSleepCall[8] = {
+        0x6A, 0x01, 0xFF, 0x15, 0x4C, 0x11, 0x11, 0x20};
+    if (!RvaInImage(exe, kRvaSleepIAT, sizeof(void*)) ||
+        !RvaInImage(exe, kRvaWinMainSleepCall, sizeof(kSleepCall)) ||
+        std::memcmp(reinterpret_cast<char*>(exe) + kRvaWinMainSleepCall, kSleepCall,
+                    sizeof(kSleepCall)) != 0) {
+        PrintOut(PRINT_BAD, "[tick_pacing] sleep gate: WinMain Sleep call not recognised - off\n");
+        return;
+    }
     void** slot = reinterpret_cast<void**>(reinterpret_cast<char*>(exe) + kRvaSleepIAT);
     if (!WritableDword(slot)) {
         PrintOut(PRINT_BAD, "[tick_pacing] sleep gate: IAT slot not writable - off\n");
@@ -227,6 +270,20 @@ void SleepGate_Install() {
 void SleepGate_Remove() {
     if (!g_installed || !g_slot)
         return;
+    // If another module replaced our gate after install, their hook is now the
+    // live one. Restoring our saved stock pointer would silently destroy it.
+    // Leave the slot alone and just forget our state.
+    void* current = *g_slot;
+    if (current != reinterpret_cast<void*>(&SleepGate)) {
+        PrintOut(PRINT_BAD,
+                 "[tick_pacing] sleep gate: slot changed under us (%p) - leaving it\n",
+                 current);
+        g_installed = false;
+        g_originalSlot = nullptr;
+        g_origSleep = nullptr;
+        g_slot = nullptr;
+        return;
+    }
     HMODULE kernel = GetModuleHandleA("kernel32");
     void* realSleep = kernel ? reinterpret_cast<void*>(GetProcAddress(kernel, "Sleep")) : nullptr;
     void* restore = g_originalSlot;

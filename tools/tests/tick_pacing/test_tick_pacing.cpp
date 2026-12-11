@@ -102,6 +102,10 @@ void InitImage() {
     auto* nt = reinterpret_cast<IMAGE_NT_HEADERS*>(image + 0x80);
     nt->Signature = IMAGE_NT_SIGNATURE;
     nt->OptionalHeader.SizeOfImage = kImageSize;
+    // WinMain's dedicated Sleep call: push 1 / call ds:[0x2011114C].
+    static const unsigned char kSleepCall[8] = {
+        0x6A, 0x01, 0xFF, 0x15, 0x4C, 0x11, 0x11, 0x20};
+    std::memcpy(image + 0x6639D, kSleepCall, sizeof(kSleepCall));
 }
 
 std::int32_t&  SvState()  { return *reinterpret_cast<std::int32_t*>(image + kRvaSvState); }
@@ -1011,6 +1015,16 @@ void Test_SleepSkipGate() {
     tickpace::SleepGate_Install();
     CHECK(*slot == reinterpret_cast<void*>(&FakeForeignSleep),
           "install overwrote a foreign Sleep hook");
+    *slot = reinterpret_cast<void*>(&FakeKernelSleep);
+
+    // If a foreign hook replaces ours after install, remove must leave it
+    // alone rather than restoring the stock pointer over it.
+    tickpace::SleepGate_Install();
+    CHECK(*slot != reinterpret_cast<void*>(&FakeKernelSleep), "second install did not patch");
+    *slot = reinterpret_cast<void*>(&FakeForeignSleep);
+    tickpace::SleepGate_Remove();
+    CHECK(*slot == reinterpret_cast<void*>(&FakeForeignSleep),
+          "remove clobbered a foreign hook installed after ours");
     *slot = reinterpret_cast<void*>(&FakeKernelSleep);
 
     SetCvar("_sofbuddy_tickpace_spin_ms", 0);

@@ -22,6 +22,8 @@
 
 #include "cvar.h"
 #include "profiles_logic.h"
+#include "gamepark/gamepark.h"
+#include "stats/stats.h"
 #include "buddy_import.h"
 #include "generated_detours.h"
 #include "generated_engine_pointers.h"
@@ -2192,4 +2194,9 @@ extern "C" void Profiles_Shutdown() {
     for (int i = 0; i < profiles::kMaxSlots; ++i)
         g_slots[i] = profiles::SlotState();
     Profiles_ShutdownCvars();
+    // stats/gamepark are sub-features of profiles with their own NOSET
+    // output cvars; hand those strings back too, or the engine's exit
+    // teardown frees pointers into this unmapped image.
+    Stats_ShutdownCvars();
+    Gamepark_ShutdownCvars();
 }

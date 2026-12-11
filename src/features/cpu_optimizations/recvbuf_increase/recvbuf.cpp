@@ -38,6 +38,7 @@
 #include "buddy_import.h"
 #include "log.h"
 
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 
@@ -60,6 +61,35 @@ HMODULE EngineModule() {
     if (HMODULE h = GetModuleHandleA("SoF-spsv.exe"))
         return h;
     return GetModuleHandleA(nullptr);
+}
+
+bool IsSafeMemoryBlock(const void* ptr, std::size_t size) {
+    auto addr = reinterpret_cast<std::uintptr_t>(ptr);
+    if (!ptr || size == 0 || addr + size < addr)
+        return false;
+    MEMORY_BASIC_INFORMATION mbi = {};
+    if (VirtualQuery(ptr, &mbi, sizeof(mbi)) == 0 || mbi.State != MEM_COMMIT)
+        return false;
+    if (mbi.Protect & (PAGE_GUARD | PAGE_NOACCESS))
+        return false;
+    return addr + size <=
+           reinterpret_cast<std::uintptr_t>(mbi.BaseAddress) + mbi.RegionSize;
+}
+
+bool IsValidModuleRva(HMODULE h, unsigned rva, unsigned size) {
+    if (!h || size == 0)
+        return false;
+    const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(h);
+    if (!IsSafeMemoryBlock(dos, sizeof(IMAGE_DOS_HEADER)) ||
+        dos->e_magic != IMAGE_DOS_SIGNATURE)
+        return false;
+    const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS*>(
+        reinterpret_cast<const char*>(dos) + dos->e_lfanew);
+    if (!IsSafeMemoryBlock(nt, sizeof(IMAGE_NT_HEADERS)) ||
+        nt->Signature != IMAGE_NT_SIGNATURE)
+        return false;
+    return rva <= nt->OptionalHeader.SizeOfImage &&
+           rva + size <= nt->OptionalHeader.SizeOfImage;
 }
 
 /** Apply the requested buffer to one socket. Returns true when the socket
@@ -91,6 +121,11 @@ int SweepOpenSockets() {
     HMODULE exe = EngineModule();
     if (!exe)
         return 0;
+    if (!IsValidModuleRva(exe, kRvaIpSockets,
+                          sizeof(int) * kIpSocketSlots)) {
+        PrintOut(PRINT_BAD, "[recvbuf] ip_sockets RVA outside engine image - skipped\n");
+        return 0;
+    }
     volatile int* slots =
         reinterpret_cast<volatile int*>(reinterpret_cast<char*>(exe) + kRvaIpSockets);
     int touched = 0;

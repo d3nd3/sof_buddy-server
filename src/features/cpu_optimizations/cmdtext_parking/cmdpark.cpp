@@ -63,6 +63,7 @@ struct State {
     bool   inCbuf = false;
     int    nestedCbuf = 0;
     bool   inReadPackets = false;
+    bool   inExecNow = false;        // Cbuf_ExecuteText(EXEC_NOW) is on the stack
     bool   passLevelChange = false;  // rest of this ReadPackets stays in cmd_text
     bool   inSvFrame = false;
     bool   dripping = false;
@@ -85,7 +86,11 @@ constexpr unsigned kRvaSvsClients = 0x396EEC;
 constexpr unsigned kClientStride = 0xD2AC;
 constexpr unsigned kClientPingOfs = 0x264;
 constexpr unsigned kClientEntOfs = 0x298;
-constexpr unsigned kEdictPingOfs = 0xC8;
+// SV_CalcPings @0x2005F0C4: cl->ping = ...; edict = cl->edict (cl+0x298);
+// game_client = *(edict+0x74); game_client->ping is at +0xC8. Do not write
+// edict+0xC8 itself: that is an unrelated edict field.
+constexpr unsigned kEdictClientOfs = 0x74;
+constexpr unsigned kGameClientPingOfs = 0xC8;
 constexpr int kClientConnected = 3;
 
 HMODULE CmdparkExeMod() {
@@ -191,7 +196,7 @@ void DisableCmdExecuteHook() {
 }
 
 bool ShouldPark() {
-    if (g.dripping || g.inCbuf)
+    if (g.dripping || g.inCbuf || g.inExecNow)
         return false;
     if (!g.ready || !g.cfg.enabled || !g.cfg.dedicated || !ServerRunning())
         return false;
@@ -347,21 +352,22 @@ bool FlushParkBeforeCmdText() {
     return g.parkLen == 0;
 }
 
-/** Append what fits of the park to cmd_text. Used for text that a direct
+/** Put the park in front of cmd_text. Used when a direct
  *  Cmd_ExecuteString(map) / Cbuf_ExecuteText(EXEC_NOW) will make the engine
- *  copy into its own defer buffer. */
+ *  copy the queue into its own defer buffer: the park holds older commands,
+ *  so it must stay ahead of the newer queued text after the restore. */
 bool FlushParkAfterCmdText() {
     if (g.parkLen <= 0)
         return true;
-    MoveParkToCmdText(false, g.parkLen);
+    MoveParkToCmdText(true, g.parkLen);
     return g.parkLen == 0;
 }
 
 void DripOne() {
     if (g.parkLen <= 0)
         return;
-    const int cur = CmdTextBytes();
-    const int max = CmdTextMax();
+    int cur = CmdTextBytes();
+    int max = CmdTextMax();
     if (cur < 0 || cur > max)
         return;
     int room = max - cur - 1;
@@ -369,16 +375,31 @@ void DripOne() {
         return;
     int n = room < g.parkLen ? room : g.parkLen;
     if (n < g.parkLen) {
-        // Prefer a whole line. If the first line is longer than the room we
-        // have right now, keep the largest prefix that still fits; splitting
-        // is the last resort, never the normal path.
+        // Prefer a whole line. If no complete line fits in the remaining
+        // room, move the newer cmd_text tail into the park first (appending
+        // it preserves order: park is older) and retry against an empty
+        // buffer. Splitting is the last resort: it would execute half a
+        // command line as its own command.
         int cut = n;
         while (cut > 0 && g.park[cut - 1] != '\n')
             --cut;
-        if (cut > 0)
+        if (cut > 0) {
             n = cut;
-        else if (g.parkLen <= room)
-            n = g.parkLen;
+        } else if (CmdTextBytes() > 0 && MoveQueueToPark()) {
+            cur = CmdTextBytes();
+            max = CmdTextMax();
+            room = max - cur - 1;
+            if (room <= 0)
+                return;
+            n = room < g.parkLen ? room : g.parkLen;
+            if (n < g.parkLen) {
+                cut = n;
+                while (cut > 0 && g.park[cut - 1] != '\n')
+                    --cut;
+                if (cut > 0)
+                    n = cut;
+            }
+        }
     }
     MoveParkToCmdText(true, n);
 }
@@ -395,11 +416,14 @@ static bool TakeText(char* text, bool insert) {
         g.cfg = ReadConfig();
     if (!ShouldPark())
         return false;
+    if (!text || !text[0])
+        return true;
     // Level change stays in cmd_text so the next drain starts the map. Later
     // inserts in this ReadPackets stay too: SoFPlus InsertText's map_on_rotate
     // in front of `;map @real@ ...`, and parking only the script would reorder it.
     if (g.passLevelChange ||
-        (text && TextHasLevelChange(text, static_cast<int>(std::strlen(text))))) {
+        TextHasLevelChange(text, static_cast<int>(std::strlen(text))) ||
+        QueueHasLevelChange()) {
         // A level change is now queued in cmd_text. All inserts from here
         // until that drain append to cmd_text as stock does, so commands
         // after the map are not parked and then accidentally flushed ahead
@@ -407,6 +431,13 @@ static bool TakeText(char* text, bool insert) {
         g.passLevelChange = true;
         return false;
     }
+    // The park and cmd_text are two segments of one FIFO. Parking a new line
+    // while cmd_text still holds older lines must absorb those lines first,
+    // otherwise the park would later be prepended ahead of text that arrived
+    // before it. CmdTextBytes() is normally zero here; this closes the window
+    // where the game/engine queued a line after the last drain.
+    if (CmdTextBytes() > 0 && !MoveQueueToPark())
+        return false;
     return Park(text, insert);
 }
 
@@ -462,9 +493,14 @@ void ApplyPingCredit() {
             continue;
         int* ping = reinterpret_cast<int*>(cl + kClientPingOfs);
         *ping = (*ping > credit) ? *ping - credit : 0;
-        void* ent = *reinterpret_cast<void**>(cl + kClientEntOfs);
-        if (ent)
-            *reinterpret_cast<int*>(static_cast<char*>(ent) + kEdictPingOfs) = *ping;
+        void* edict = *reinterpret_cast<void**>(cl + kClientEntOfs);
+        if (!edict)
+            continue;
+        void* game_client =
+            *reinterpret_cast<void**>(static_cast<char*>(edict) + kEdictClientOfs);
+        if (game_client)
+            *reinterpret_cast<int*>(
+                static_cast<char*>(game_client) + kGameClientPingOfs) = *ping;
     }
 }
 
@@ -481,25 +517,36 @@ extern "C" int cmdpark_CbufExecuteTextBody(
     int exec_when, char* text, detour_Cbuf_ExecuteText::tCbuf_ExecuteText original) {
     if (!original)
         return 0;
-    if (exec_when == 0 && text &&
-        cmdpark::TextHasLevelChange(text, static_cast<int>(std::strlen(text)))) {
-        cmdpark::g.passLevelChange = true;
-        // Stock EXEC_NOW saves cmd_text, executes the map, then restores the
-        // queue. Move the park into that saved queue first so commands pending
-        // before a map are not left in this DLL when a restart unloads it.
-        if (!cmdpark::FlushParkAfterCmdText())
-            PrintOut(PRINT_BAD, "[cmdpark] park did not fit before EXEC_NOW map\n");
-        if (cmdpark::MapRestartPending()) {
-            cmdpark::DisableCmdExecuteHook();
-            return 1;
-        }
-    }
-#ifdef SOF_FEATURE_PRINT_GUARD
     if (exec_when == 0) {
+        const bool levelChange = text &&
+            cmdpark::TextHasLevelChange(text, static_cast<int>(std::strlen(text)));
+        if (levelChange) {
+            cmdpark::g.passLevelChange = true;
+            // Stock EXEC_NOW saves cmd_text, executes the map, then restores
+            // the queue. Move the older park into that saved queue first so
+            // commands pending before a map are not left in this DLL when a
+            // restart unloads it.
+            if (!cmdpark::FlushParkAfterCmdText())
+                PrintOut(PRINT_BAD, "[cmdpark] park did not fit before EXEC_NOW map\n");
+            if (cmdpark::MapRestartPending()) {
+                cmdpark::DisableCmdExecuteHook();
+                return 1;
+            }
+        }
+        // EXEC_NOW saves the current queue and executes immediately. Inserts
+        // made by handlers during that call belong to the post-restore queue,
+        // so parking them (and later prepending them) would reverse order.
+        // Drop them into the engine's own queue for the duration instead.
+        const bool savedExecNow = cmdpark::g.inExecNow;
+        cmdpark::g.inExecNow = true;
+#ifdef SOF_FEATURE_PRINT_GUARD
         Pg_SafeCbufExecuteText(text);
+#else
+        original(exec_when, text);
+#endif
+        cmdpark::g.inExecNow = savedExecNow;
         return 0;
     }
-#endif
     // Only the engine's two documented insert modes are parked. Anything else
     // must reach the engine's own "bad exec_when" error unchanged.
     if (exec_when == 1) {

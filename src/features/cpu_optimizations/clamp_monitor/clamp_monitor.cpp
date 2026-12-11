@@ -257,7 +257,12 @@ int WindowTicks() {
  *  advanced by exactly one since the last call, and only after kSettleTicks
  *  such ticks have passed since the last discontinuity. */
 bool IsRealTick(MonitorState& s, std::int32_t serverframe, std::int32_t svstate) {
-    const bool continuous = (svstate == kSvStateGame) && (serverframe == s.lastFrame + 1);
+    // Compare in uint32 so the 32-bit serverframe wraps cleanly after ~248
+    // days at 100 ticks/s instead of overflowing `lastFrame + 1`.
+    const bool continuous =
+        (svstate == kSvStateGame) &&
+        (static_cast<std::uint32_t>(serverframe) ==
+         static_cast<std::uint32_t>(s.lastFrame) + 1u);
     s.lastFrame = serverframe;
 
     if (!continuous) {

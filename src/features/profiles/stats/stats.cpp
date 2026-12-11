@@ -178,6 +178,16 @@ struct OutputCvar {
         *reinterpret_cast<char* volatile*>(base + kCvarStringOfs) = spare;
         live = 1 - live;
     }
+
+    // Hand the engine back its own (zone) string. Without this the cvar keeps
+    // pointing into this image's buffer, and the engine's exit teardown
+    // (Cvar_FreeList -> Z_Free) faults on it once this DLL is unmapped.
+    void Restore() {
+        if (!cv || !original)
+            return;
+        *reinterpret_cast<char* volatile*>(static_cast<char*>(cv) + kCvarStringOfs) = original;
+        cv = nullptr;
+    }
 };
 
 void FormatI64(char* out, std::size_t n, long long v) {
@@ -854,6 +864,13 @@ extern "C" void __cdecl stats_List_f() {
 // ---------------------------------------------------------------------------
 // Public seam (stats.h).
 // ---------------------------------------------------------------------------
+void Stats_ShutdownCvars() {
+    g_outMatches.Restore();
+    g_outPlayers.Restore();
+    g_outErrors.Restore();
+    g_outPending.Restore();
+}
+
 bool Stats_IsEnabled() {
     if (!g_cvEnabled)
         return true;

@@ -84,6 +84,7 @@ constexpr unsigned kRvaCmdTextCursize = 0x23F830;
 constexpr unsigned kRvaCmdTextMaxsize = 0x23F82C;
 constexpr unsigned kRvaCmdTextData = 0x23F828;
 constexpr unsigned kRvaCmdWait = 0x23F838;
+constexpr unsigned kRvaSvsClients = 0x396EEC;
 constexpr int kCmdTextBufSize = 0x2000;
 
 char* image = nullptr;
@@ -111,6 +112,7 @@ std::int32_t&  SvsInit()  { return *reinterpret_cast<std::int32_t*>(image + kRva
 void*&         DedicatedSlot() { return *reinterpret_cast<void**>(image + kRvaDedicated); }
 std::int32_t&  CmdCursize() { return *reinterpret_cast<std::int32_t*>(image + kRvaCmdTextCursize); }
 std::int32_t&  CmdWait()    { return *reinterpret_cast<std::int32_t*>(image + kRvaCmdWait); }
+void*&         ClientsSlot() { return *reinterpret_cast<void**>(image + kRvaSvsClients); }
 
 /** The command buffer, as live bytes in the fake cmd_text heap: one line per
  *  command, `Q<cost>\n` (control lines arriving through Take carry no marker
@@ -754,6 +756,199 @@ void Test_InsertKeepsItsPlaceInPark() {
     }
 }
 
+void Test_PingCreditUsesGameClientPointer() {
+    ResetCvars();
+    cmdpark::g = cmdpark::State();
+    cmdpark::g.ready = true;
+    cmdpark::g.cfg.enabled = true;
+    cmdpark::g.pingCreditMs = 5.0f;
+
+    auto* clients = static_cast<char*>(std::calloc(0xD2AC * 8, 1));
+    auto* edict = static_cast<char*>(std::calloc(0x200, 1));
+    auto* gameClient = static_cast<char*>(std::calloc(0x200, 1));
+    fake::ClientsSlot() = clients;
+    *reinterpret_cast<int*>(clients + 0x00) = 3;          // cs_spawned
+    *reinterpret_cast<int*>(clients + 0x264) = 50;        // cl->ping
+    *reinterpret_cast<void**>(clients + 0x298) = edict;   // cl->edict
+    *reinterpret_cast<void**>(edict + 0x74) = gameClient; // edict->client
+    *reinterpret_cast<int*>(edict + 0xC8) = 0x12345678;   // must not be touched
+    *reinterpret_cast<int*>(gameClient + 0xC8) = 50;      // client->ping
+
+    cmdpark::ApplyPingCredit();
+    CHECK(*reinterpret_cast<int*>(clients + 0x264) == 45, "cl->ping was not credited");
+    CHECK(*reinterpret_cast<int*>(gameClient + 0xC8) == 45,
+          "game client ping was not credited");
+    CHECK(*reinterpret_cast<int*>(edict + 0xC8) == 0x12345678,
+          "ping credit wrote edict+0xC8 instead of edict->client+0xC8");
+
+    fake::ClientsSlot() = nullptr;
+    std::free(gameClient);
+    std::free(edict);
+    std::free(clients);
+    cmdpark::g = cmdpark::State();
+}
+
+void Test_ParkedInsertAbsorbsOlderQueue() {
+    ResetCvars();
+    SetCvar("_sofbuddy_cmdpark_strict", 1);
+    g_sim = Sim();
+    g_run = Run();
+    cmdpark::FreePark();
+    cmdpark::g = cmdpark::State();
+    fake::ClearCommands();
+    fake::SvState() = 2;
+    fake::SvsInit() = 1;
+    fake::Realtime() = 200000;
+    fake::SvTime() = static_cast<std::uint32_t>(fake::Realtime()) + 100;
+
+    int msec = 1;
+    cmdpark_QcommonFrame(msec);
+    fake::QueueCommand(1.0);                 // older, already in cmd_text
+    char newer[] = "newer\n";
+    CHECK(cmdpark::Take(newer), "newer insert was not parked");
+    CHECK(fake::CmdCursize() == 0, "older queue was not absorbed before parking");
+    CHECK(cmdpark::ParkBytes() > 0, "park empty");
+
+    cmdpark::g.measuring = true;
+    cmdpark::g.svTimeAtPre = fake::SvTime();
+    fake::SvTime() += 100;
+    cmdpark_SvFramePost(msec);
+
+    CHECK(fake::execOrder.size() == 2, "ran %zu commands", fake::execOrder.size());
+    if (fake::execOrder.size() == 2) {
+        CHECK(fake::execOrder[0].compare(0, 1, "Q") == 0,
+              "older queue ran second: %s", fake::execOrder[0].c_str());
+        CHECK(fake::execOrder[1] == "newer\n",
+              "newer insert ran first: %s", fake::execOrder[1].c_str());
+    }
+}
+
+void Test_ParkedInsertKeepsInsertOrderWithOlderQueue() {
+    ResetCvars();
+    SetCvar("_sofbuddy_cmdpark_strict", 1);
+    g_sim = Sim();
+    g_run = Run();
+    cmdpark::FreePark();
+    cmdpark::g = cmdpark::State();
+    fake::ClearCommands();
+    fake::SvState() = 2;
+    fake::SvsInit() = 1;
+    fake::Realtime() = 200000;
+    fake::SvTime() = static_cast<std::uint32_t>(fake::Realtime()) + 100;
+
+    int msec = 1;
+    cmdpark_QcommonFrame(msec);
+    fake::QueueCommand(1.0);                 // older, already in cmd_text
+    char newer[] = "inserted\n";
+    CHECK(cmdpark::TakeInsert(newer), "insert was not parked");
+    CHECK(fake::CmdCursize() == 0, "older queue was not absorbed before insert");
+
+    cmdpark::g.measuring = true;
+    cmdpark::g.svTimeAtPre = fake::SvTime();
+    fake::SvTime() += 100;
+    cmdpark_SvFramePost(msec);
+
+    CHECK(fake::execOrder.size() == 2, "ran %zu commands", fake::execOrder.size());
+    if (fake::execOrder.size() == 2) {
+        CHECK(fake::execOrder[0] == "inserted\n",
+              "insert did not precede older queue: %s", fake::execOrder[0].c_str());
+        CHECK(fake::execOrder[1].compare(0, 1, "Q") == 0,
+              "older queue did not run second: %s", fake::execOrder[1].c_str());
+    }
+}
+
+void Test_LiveDisableKeepsParkAheadOfNewerQueue() {
+    ResetCvars();
+    SetCvar("_sofbuddy_cmdpark_strict", 1);
+    g_sim = Sim();
+    g_run = Run();
+    cmdpark::FreePark();
+    cmdpark::g = cmdpark::State();
+    fake::ClearCommands();
+    fake::SvState() = 2;
+    fake::SvsInit() = 1;
+    fake::Realtime() = 200000;
+    fake::SvTime() = static_cast<std::uint32_t>(fake::Realtime()) + 100;
+
+    int msec = 1;
+    cmdpark_QcommonFrame(msec);
+    char older[] = "older\n";
+    CHECK(cmdpark::Take(older), "older line was not parked");
+    fake::QueueCommand(1.0);                 // newer, in cmd_text
+    cmdpark::g.cfg.enabled = false;          // live `_sofbuddy_cmdpark 0`
+
+    cmdpark_CbufExecute(&FakeCbufOriginal);
+    CHECK(cmdpark::ParkBytes() == 0, "park was not flushed on disable");
+    CHECK(fake::execOrder.size() == 2, "ran %zu commands", fake::execOrder.size());
+    if (fake::execOrder.size() == 2) {
+        CHECK(fake::execOrder[0] == "older\n",
+              "newer queue ran before the older park: %s", fake::execOrder[0].c_str());
+        CHECK(fake::execOrder[1].compare(0, 1, "Q") == 0,
+              "older park did not run first: %s", fake::execOrder[1].c_str());
+    }
+}
+
+void FakeExecNow(int when, char*) {
+    CHECK(when == 0, "EXEC_NOW fake got mode %d", when);
+    char during[] = "during\n";
+    cmdpark_CbufAddText(during, &FakeCbufAddText);
+}
+
+void Test_ExecNowDoesNotParkInserts() {
+    ResetCvars();
+    SetCvar("_sofbuddy_cmdpark_strict", 1);
+    g_sim = Sim();
+    g_run = Run();
+    cmdpark::FreePark();
+    cmdpark::g = cmdpark::State();
+    fake::ClearCommands();
+    fake::SvState() = 2;
+    fake::SvsInit() = 1;
+    fake::Realtime() = 200000;
+    fake::SvTime() = static_cast<std::uint32_t>(fake::Realtime()) + 100;
+
+    int msec = 1;
+    cmdpark_QcommonFrame(msec);
+    cmdpark_CbufExecuteText(0, const_cast<char*>("exec\n"), &FakeExecNow);
+
+    CHECK(!cmdpark::g.inExecNow, "EXEC_NOW flag stayed set");
+    CHECK(cmdpark::ParkBytes() == 0, "insert during EXEC_NOW was parked");
+    CHECK(fake::QueuedLines() == 1, "insert during EXEC_NOW did not reach cmd_text");
+}
+
+void Test_DripDoesNotSplitALongLine() {
+    ResetCvars();
+    SetCvar("_sofbuddy_cmdpark_strict", 1);
+    g_sim = Sim();
+    g_run = Run();
+    cmdpark::FreePark();
+    cmdpark::g = cmdpark::State();
+    fake::ClearCommands();
+    fake::SvState() = 2;
+    fake::SvsInit() = 1;
+    fake::Realtime() = 200000;
+    fake::SvTime() = static_cast<std::uint32_t>(fake::Realtime()) + 100;
+
+    int msec = 1;
+    cmdpark_QcommonFrame(msec);
+    std::string longLine(2000, 'x');
+    longLine.push_back('\n');
+    CHECK(cmdpark::Take(&longLine[0]), "long line was not parked");
+    for (int i = 0; i < 1170; ++i)
+        fake::QueueCommand(1.0);             // leaves only ~1.1KB of room
+
+    cmdpark::DripOne();
+    CHECK(fake::CmdCursize() >= 2001,
+          "drip split the first line (%d bytes in cmd_text)", fake::CmdCursize());
+    if (fake::CmdCursize() >= 2001) {
+        bool allX = true;
+        for (int i = 0; i < 2000; ++i)
+            if (fake::cmdBuf[i] != 'x') { allX = false; break; }
+        CHECK(allX && fake::cmdBuf[2000] == '\n',
+              "drip did not move the complete first line");
+    }
+}
+
 void Test_LevelChangeDetectionIsCaseInsensitive() {
     CHECK(cmdpark::TextHasLevelChange("MAP dm/foo\n", 11), "uppercase map missed");
     CHECK(cmdpark::TextHasLevelChange("Gamemap dm/foo\n", 15), "mixed-case gamemap missed");
@@ -1034,6 +1229,12 @@ int main() {
     Test_ReserveParksEveryInsert();
     Test_ParkFailureFallsBackToEngine();
     Test_InsertKeepsItsPlaceInPark();
+    Test_PingCreditUsesGameClientPointer();
+    Test_ParkedInsertAbsorbsOlderQueue();
+    Test_ParkedInsertKeepsInsertOrderWithOlderQueue();
+    Test_LiveDisableKeepsParkAheadOfNewerQueue();
+    Test_ExecNowDoesNotParkInserts();
+    Test_DripDoesNotSplitALongLine();
     Test_LevelChangeDetectionIsCaseInsensitive();
     Test_DirectMapInsideDrainLeavesShim();
     Test_LevelChangeDoesNotWaitOnPark();

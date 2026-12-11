@@ -24,6 +24,7 @@ namespace cmdcost {
 
 constexpr int kNeed = 4;
 constexpr int kMaxWrap = 384;
+constexpr int kMaxTimedDepth = 16;
 constexpr int kNameMax = 127;
 constexpr unsigned kMaxListWalk = 1u << 20;
 constexpr unsigned kRvaCmdFunctions = 0x241840;
@@ -83,8 +84,9 @@ struct State {
     Clock clock;
     bool ready = false;
     int depth = 0;
-    double start[8] = {};
-    char tok[8][kNameMax + 1] = {};
+    double start[kMaxTimedDepth] = {};
+    char tok[kMaxTimedDepth][kNameMax + 1] = {};
+    bool recorded[kMaxTimedDepth] = {};
     Slot slot[kCmdCount + 1] = {};
     double maxMs = 0;
     int maxIdx = -1;
@@ -107,7 +109,10 @@ int Find(const char* tok) {
     int lo = 0, hi = kCmdCount;
     while (lo < hi) {
         const int mid = (lo + hi) >> 1;
-        const int c = std::strcmp(tok, CmdName(mid));
+        // The engine executes command names case-insensitively. The catalog
+        // is generated in lowercase sorted order, so stricmp preserves the
+        // binary-search ordering here.
+        const int c = _stricmp(tok, CmdName(mid));
         if (c == 0) return mid;
         if (c < 0) hi = mid;
         else lo = mid + 1;
@@ -189,14 +194,21 @@ void InstallOrig(const char* name, void (*fn)()) {
 }
 
 bool SpinSkip(const char* n) {
-    // Engine session-breakers only. Sofplus mutate/list cmds use SpinCap (N=1..4).
+    // Engine/session-breakers only. Sofplus mutate/list cmds use SpinCap.
     static const char* k[] = {
         "map", "gamemap", "connect", "exec", "wait", "screenshot", "tgashot",
         "winstart", "cmdlist", "alias", "console", "sv_maplist", "sv_maplistfile",
-        "status", "serverstatus", nullptr
+        "status", "serverstatus", "quit", "exit", "killserver", "rcon",
+        "reconnect", "disconnect", "kick", "ban", "stufftext", nullptr
     };
     for (int i = 0; k[i]; ++i)
         if (!std::strcmp(n, k[i])) return true;
+    static const char* prefixes[] = {
+        "svdemo_", "clsv_", "profile_", "gamepark_", "stats_", "telemetry_",
+        "sofbuddy_", nullptr
+    };
+    for (int i = 0; prefixes[i]; ++i)
+        if (!std::strncmp(n, prefixes[i], std::strlen(prefixes[i]))) return true;
     return n[0] == '.';  // player .COMMAND — client-side vote path
 }
 
@@ -368,6 +380,11 @@ void WrapAll() {
 }
 
 void UnwrapAll() {
+    // Nothing was ever patched (the default): do not walk cmd_functions from
+    // DllMain at all. That list may already have been torn down by the
+    // engine's own process-exit atexit handlers.
+    if (!g.patched)
+        return;
     // Refresh liveness first. Cmd_RemoveCommand frees nodes; writing a saved
     // original into one afterwards would corrupt the zone heap.
     SyncOrigs();
@@ -551,6 +568,12 @@ const char* SpinLine(const char* n, int slot) {
 void Spin(const char* name, int n, int slot) {
     char nameBuf[kNameMax + 1];
     CopyTok(nameBuf, name ? name : "");
+    // The engine dispatches commands case-insensitively. Normalize before the
+    // safety tables below (SpinSkip/SpinCap/SpinLine), or `spin MAP` would
+    // miss the skip list and execute a map change in the benchmarking loop.
+    for (char* p = nameBuf; *p; ++p)
+        if (*p >= 'A' && *p <= 'Z')
+            *p = static_cast<char>(*p - 'A' + 'a');
     name = nameBuf;
     SyncOrigs();
     CmdFn orig = FindOrig(name);
@@ -701,7 +724,11 @@ void SpinCheap() {
 
 extern "C" void TimedCmd() {
     using namespace cmdcost;
-    const char* name = (g.cmdArgv && g.cmdArgv[0]) ? g.cmdArgv[0] : "?";
+    const char* liveName = (g.cmdArgv && g.cmdArgv[0]) ? g.cmdArgv[0] : "?";
+    // Copy before calling the handler: a nested Cmd_ExecuteString retokenizes
+    // cmd_argv and frees the string `liveName` points at.
+    char name[kNameMax + 1];
+    CopyTok(name, liveName);
     CmdFn orig = FindOrig(name);
     if (!orig) {
         SyncOrigs();
@@ -842,13 +869,22 @@ static void RegisterCmds() {
 void cmdcost_CmdPre(char*& text) {
     using namespace cmdcost;
     UpdateWrapState();
-    if (!g.ready || g.depth >= 8) return;
-    if (g.patched) return;  // handler wrap owns timing
-    if (!Enabled()) return;
-    char tok[kNameMax + 1];
-    CopyTok(tok, text);
-    g.start[g.depth] = g.clock.Now();
-    std::memcpy(g.tok[g.depth], tok, sizeof(tok));
+    if (!g.ready) return;
+    // Push for *every* command call, even when timing is temporarily off or
+    // the depth cap is exceeded. CmdPost always pops, so a handler that flips
+    // `_sofbuddy_cmdcost` mid-call (or deep recursion) cannot misalign the
+    // outer entries.
+    const int depth = g.depth;
+    if (depth < kMaxTimedDepth) {
+        const bool record = !g.patched && Enabled();
+        g.recorded[depth] = record;
+        if (record) {
+            char tok[kNameMax + 1];
+            CopyTok(tok, text);
+            g.start[depth] = g.clock.Now();
+            std::memcpy(g.tok[depth], tok, sizeof(tok));
+        }
+    }
     ++g.depth;
 }
 
@@ -857,7 +893,9 @@ void cmdcost_CmdPost(char* text) {
     (void)text;
     if (!g.ready || g.depth <= 0) return;
     --g.depth;
-    if (g.patched) return;
+    if (g.depth >= kMaxTimedDepth) return;  // this call exceeded the stack
+    if (!g.recorded[g.depth]) return;
+    if (g.patched) return;  // handler wrap owns timing
     if (Enabled())
         Note(g.tok[g.depth], g.clock.Now() - g.start[g.depth]);
 }

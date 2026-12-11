@@ -160,6 +160,53 @@ static void Test_DuplicateNameRemovalDoesNotStrandOldNode() {
     g.patched = savedPatched;
 }
 
+static void MutatingTokenFn() {
+    // What Cmd_TokenizeString does to cmd_argv[0] when a handler executes a
+    // nested command: the old string is freed/replaced.
+    std::strcpy(cmdcost::g.cmdArgv[0], "wait");
+    fake::AdvanceMs(0.25);
+}
+
+static void Test_TimedCmdCopiesNameBeforeHandler() {
+    using namespace cmdcost;
+    char token[64] = "sp_sc_cvar_math_add";
+    char* argv[1] = {token};
+    char** savedArgv = g.cmdArgv;
+    g.cmdArgv = argv;
+    InstallOrig("sp_sc_cvar_math_add", &MutatingTokenFn);
+
+    const int add = Find("sp_sc_cvar_math_add");
+    const int sub = Find("wait");
+    CHECK(add != kCmdCount && sub != kCmdCount, "test names missing from catalog");
+    g.slot[add] = Slot{};
+    g.slot[sub] = Slot{};
+
+    TimedCmd();
+    CHECK(g.slot[add].n == 1, "TimedCmd did not record the invoked name");
+    CHECK(g.slot[sub].n == 0, "TimedCmd attributed the sample to the nested token");
+
+    g.cmdArgv = savedArgv;
+}
+
+static int g_mapSpins = 0;
+static void MapSpy() { ++g_mapSpins; }
+
+static void Test_SpinSkipIsCaseInsensitive() {
+    using namespace cmdcost;
+    InstallOrig("map", &MapSpy);
+    g_mapSpins = 0;
+    Spin("MAP", 1, 0);
+    CHECK(g_mapSpins == 0, "uppercase MAP bypassed the spin skip list");
+
+    InstallOrig("quit", &MapSpy);
+    Spin("QUIT", 1, 0);
+    CHECK(g_mapSpins == 0, "quit was not skipped");
+
+    InstallOrig("svdemo_start", &MapSpy);
+    Spin("SVDEMO_START", 1, 0);
+    CHECK(g_mapSpins == 0, "svdemo_ prefix was not skipped");
+}
+
 int main() {
     cmdcost_OnGameDllLoaded(nullptr);
     if (fake::Cvar* on = fake::Find("_sofbuddy_cmdcost"))
@@ -171,6 +218,8 @@ int main() {
         Run("sp_sc_cvar_math_add wcnt 1", 2.0);
     float p = cmdcost::PredictMs("sp_sc_cvar_math_add extra");
     CHECK(p > 1.5f && p < 2.5f, "ema %.3f not ~2ms", p);
+    float pu = cmdcost::PredictMs("SP_SC_CVAR_MATH_ADD extra");
+    CHECK(pu > 1.5f && pu < 2.5f, "uppercase command did not predict (%.3f)", pu);
     CHECK(cmdcost::g.maxMs > 1.9 && cmdcost::g.maxMs < 2.1, "max %.3f", cmdcost::g.maxMs);
 
     Run("wait", 8.0);
@@ -196,6 +245,8 @@ int main() {
     Test_RemovedNodeIsNotTouched();
     Test_LongCommandName();
     Test_DuplicateNameRemovalDoesNotStrandOldNode();
+    Test_TimedCmdCopiesNameBeforeHandler();
+    Test_SpinSkipIsCaseInsensitive();
 
     if (g_failures == 0)
         std::printf("All cmd_cost tests passed.\n");

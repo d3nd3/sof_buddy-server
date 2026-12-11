@@ -135,7 +135,7 @@ round again. This feature closes that gap.
 
 | cvar | default | range | what it does |
 |---|:---:|:---:|---|
-| `_sofbuddy_tickpace_spin_ms` | `0` | 0 – 20 | When a tick is due within this many ms, busy-wait to the boundary rather than sleeping past it. Costs CPU. Dedicated servers only |
+| `_sofbuddy_tickpace_spin_ms` | `2` | 0 – 20 | When a tick is due within this many ms, skip WinMain's `Sleep(1)` so the next clock sample lands on the boundary instead of sleeping past it. `0` = stock sleep behaviour. Dedicated servers only |
 
 **Gauges** (read-only; the DLL writes them):
 

@@ -45,3 +45,8 @@ bool Stats_LifetimeForSlot(int slot0, long long* matches, long long* frags);
 
 /// Aggregate counters for the landing summary line. Zeroed when off.
 void Stats_Summary(long long* matches, long long* players);
+
+/// Detach-time teardown: hands the engine back ownership of every
+/// cvar_t.string this sub-feature repointed into its own buffers. Called
+/// from Profiles_Shutdown.
+void Stats_ShutdownCvars();
