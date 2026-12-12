@@ -65,6 +65,13 @@ enum ClientFlags : std::uint8_t {
     kClientFlagSpectator = 1u << 1,
 };
 
+// PACKET_FRAME payload flags (chunk type 6).
+enum PacketFlags : std::uint8_t {
+    kPacketFlagNone = 0,
+    kPacketFlagHasReliable = 1u << 0,   // rel_len > 0 in this chunk
+    kPacketFlagReliableMore = 1u << 1,  // rel continues in the next chunk of this slot
+};
+
 enum EventKind : std::uint8_t {
     kEventMark = 0,
     kEventChat = 1,
@@ -323,6 +330,18 @@ struct EndInfo {
     std::uint8_t reason = kEndStopped;
 };
 
+// One captured server->client transmit for one slot (chunk type 6). `rel` is
+// the reliable plaintext increment sampled at Netchan_Transmit entry;
+// `unrel` is the unreliable datagram payload verbatim. See SPEC.md section 3.1.
+struct PacketFrame {
+    std::uint32_t frame = 0;
+    std::uint32_t time_ms = 0;
+    std::uint8_t slot = 0;  // engine client slot, 0-based
+    std::uint8_t flags = kPacketFlagNone;
+    std::vector<std::uint8_t> rel;
+    std::vector<std::uint8_t> unrel;
+};
+
 inline void WriteFileHeader(std::vector<std::uint8_t>& out, const FileInfo& info) {
     const std::size_t start = out.size();
     PutBytes(out, kMagic, sizeof(kMagic));
@@ -387,6 +406,19 @@ inline void WriteConfigString(std::vector<std::uint8_t>& out, const ConfigString
     const std::size_t size_off = BeginChunk(out, kChunkConfigString, kChunkFlagNone);
     PutU16(out, cs.index);
     PutString16(out, cs.value);
+    EndChunk(out, size_off);
+}
+
+inline void WritePacketFrame(std::vector<std::uint8_t>& out, const PacketFrame& pkt) {
+    const std::size_t size_off = BeginChunk(out, kChunkPacketFrame, kPacketFlagNone);
+    PutU32(out, pkt.frame);
+    PutU32(out, pkt.time_ms);
+    PutU8(out, pkt.slot);
+    PutU8(out, pkt.flags);
+    PutU16(out, static_cast<std::uint16_t>(pkt.rel.size()));
+    PutU16(out, static_cast<std::uint16_t>(pkt.unrel.size()));
+    PutBytes(out, pkt.rel.data(), pkt.rel.size());
+    PutBytes(out, pkt.unrel.data(), pkt.unrel.size());
     EndChunk(out, size_off);
 }
 
@@ -586,6 +618,24 @@ inline bool ParseConfigString(const OwnedChunk& chunk, ConfigString& cs) {
         return false;
     Cursor cur(chunk.payload.data(), chunk.payload.size());
     if (!cur.U16(cs.index) || !cur.String16(cs.value))
+        return false;
+    return cur.remaining() == 0;
+}
+
+inline bool ParsePacketFrame(const OwnedChunk& chunk, PacketFrame& pkt) {
+    if (chunk.type != kChunkPacketFrame)
+        return false;
+    Cursor cur(chunk.payload.data(), chunk.payload.size());
+    std::uint16_t rel_len = 0;
+    std::uint16_t unrel_len = 0;
+    if (!cur.U32(pkt.frame) || !cur.U32(pkt.time_ms) || !cur.U8(pkt.slot) ||
+        !cur.U8(pkt.flags) || !cur.U16(rel_len) || !cur.U16(unrel_len))
+        return false;
+    pkt.rel.assign(rel_len, 0);
+    pkt.unrel.assign(unrel_len, 0);
+    if (rel_len && !cur.Bytes(pkt.rel.data(), rel_len))
+        return false;
+    if (unrel_len && !cur.Bytes(pkt.unrel.data(), unrel_len))
         return false;
     return cur.remaining() == 0;
 }

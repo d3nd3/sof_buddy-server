@@ -13,9 +13,13 @@ That makes it useful immediately for:
 - a future replay server that wants a canonical, versioned source format,
 - debugging anti-cheat / movement / spectator behaviour.
 
-It is **not** directly playable by a stock SoF client yet. That needs either a
-network-packet replay layer or a state→packet encoder; see
-[Where this goes](#where-this-goes).
+It is also playable in-game: `svdemo_demomap <name>` puts the server into a
+shared demomap playback state (pause/ff/rewind/speed/POV/chat for connected
+players), and with packet capture on (`_sofbuddy_svdemo_packets 1`) a player
+can download a stock `.dm2` of one recorded slot (`svdemo_download`) and
+watch it locally with `demomap <file>.dm2`. The design and contracts are in
+[SPEC.md](SPEC.md); live verification (record → demomap controls → export →
+download → OpenMerc playback to completion) is recorded there.
 
 ---
 
@@ -97,6 +101,7 @@ payload[payload_size]
 | 3 | `EVENT` | `u32 frame, u32 time_ms, u8 kind, u8 reserved, str16 text` |
 | 4 | `END` | `u32 first_frame, u32 last_frame, u32 client_frames, u32 max_clients, u32 duration_ms, u8 reason, u8 reserved, u16 reserved` |
 | 5 | `CONFIGSTRING` | `u16 index, str16 value` (one chunk per non-empty configstring, written at recording start) |
+| 6 | `PACKET_FRAME` | `u32 frame, u32 time_ms, u8 slot, u8 flags, u16 rel_len, u16 unrel_len, rel[], unrel[]` — captured `Netchan_Transmit` streams (only with `_sofbuddy_svdemo_packets 1`); the source for `.dm2` export. State readers skip unknown chunks, so v1 readers tolerate it. |
 
 `str16` is a `u16` byte length followed by UTF-8/ASCII bytes (no terminator).
 At recording start the writer snapshots every non-empty `sv.configstrings`
@@ -135,9 +140,17 @@ that to about 17 KB/s. The default cap is 64 MiB (~40 minutes at 8 clients).
 | `svdemo_mark <text...>` | Insert an `EVENT` at the current frame (useful for highlights). |
 | `svdemo_flush` | Flush the 64 KiB write buffer now. |
 | `svdemo_roster` | Force every slot's roster entry to be re-emitted next tick. |
+| `svdemo_demomap <name>` | Enter demomap playback of a validated recording (map-change + resume rules in SPEC.md §5.1). |
+| `svdemo_demomap_stop` | Leave demomap state; clears the resume cvar. |
 
 Commands are server-console/rcon commands, registered at `GameDllLoaded`.
-`svdemo_start` refuses while another recording is active.
+`svdemo_start` refuses while another recording is active. During demomap,
+players also get `svdemo_list`, `svdemo_pick`, `svdemo_pause/play`,
+`svdemo_ff/rw/goto`, `svdemo_speed`, `svdemo_pov[_next|_prev]`,
+`svdemo_now` and `svdemo_download [slot|name]` in their client console (or
+as say words via the minigames seam); see SPEC.md §5.4. `svdemo_download`
+generates a one-time, per-player `.dm2` and stufftexts that client the
+engine `download` for it.
 
 ## Cvars
 
@@ -151,6 +164,10 @@ All `ARCHIVE`, read live:
 | `_sofbuddy_svdemo_interval` | `1` | Record every Nth server frame (1 = every 100 ms tick). |
 | `_sofbuddy_svdemo_max_mb` | `64` | Per-file cap in MiB; `0` = unlimited. |
 | `_sofbuddy_svdemo_dir` | `demos` | Directory under the engine userdir. |
+| `_sofbuddy_svdemo_packets` | `0` | Also capture type-6 packet chunks (needed for `.dm2` export; larger files). |
+| `_sofbuddy_svdemo_demomap_loop` | `0` | Loop demomap playback at the end. |
+| `_sofbuddy_svdemo_demomap_anyplayer` | `1` | Players may `svdemo_pick` a demo during demomap. |
+| `_sofbuddy_svdemo_export_dir` | `sofbuddy-demos` | Directory (under userdir) for generated `.dm2` downloads. |
 
 Automatic mode does not start on the first client frame. It waits for a client
 that the engine has spawned and the game does not consider a spectator, and
@@ -206,13 +223,16 @@ The format is the stable part. Three consumers can be built on it:
    meshes and brush submodels are the next renderer layer.
 2. **Replay server, state-driven.** A separate process tails `.sbd` (or a ring
    of recent files) and serves a web/observer UI. This gives “recent games on a
-   loop” without touching the live server.
-3. **Replay server, in-game.** To let stock SoF clients connect to a replay
-   stream, add a packet-capture side channel later: hook `Netchan_Transmit`,
-   save per-slot reliable/unreliable payloads next to the state chunks, and
-   emit checkpoints (configstrings + baselines) so a viewer can join mid-game.
-   The state chunks remain the canonical, human-readable source for the web
-   renderer and for validation.
+   loop” without touching the live server. (Not built; the web viewer covers
+   the offline case today.)
+3. **Replay server, in-game — built.** Demomap state playback stamps recorded
+   state into live spectator clients each tick (shared playhead, per-viewer
+   POV, chat untouched). With `_sofbuddy_svdemo_packets 1` the recorder also
+   captures per-slot `Netchan_Transmit` streams as type-6 chunks, from which
+   `svdemo_download` exports a stock `.dm2` for a single player. See
+   [SPEC.md](SPEC.md) for the contracts, refusal rules and limitations
+   (no freecam; state playback shows player bodies/cameras, `.dm2` playback
+   is network-faithful).
 
 The joinable-server path should copy the lessons in
 `/home/dinda/git-projects/repos/d3nd3/public/sof/sof-plus-plus-nix/docs/ServerSideDemos.md`:

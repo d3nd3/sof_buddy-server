@@ -24,3 +24,19 @@ unsigned long long ServerDemo_MaxBytes();
 
 /** `_sofbuddy_svdemo_dir`: directory under the engine userdir. Never empty. */
 const char* ServerDemo_Dir();
+
+/** `_sofbuddy_svdemo_packets`: also capture type-6 packet chunks. */
+bool ServerDemo_PacketsEnabled();
+
+/** `_sofbuddy_svdemo_demomap_loop`: loop demomap playback at the end. */
+bool ServerDemo_DemomapLoop();
+
+/** `_sofbuddy_svdemo_demomap_anyplayer`: players may `svdemo_pick`. */
+bool ServerDemo_DemomapAnyPlayer();
+
+/** `_sofbuddy_svdemo_export_dir`: `.dm2` export directory under userdir. */
+const char* ServerDemo_ExportDir();
+
+/** `_sofbuddy_svdemo_playing`: demomap resume intent across map change.
+ *  Empty when demomap is off. Written via console `set` (engine-owned). */
+const char* ServerDemo_PlayingName();

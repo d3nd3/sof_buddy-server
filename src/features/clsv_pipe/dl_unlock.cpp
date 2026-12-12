@@ -54,6 +54,7 @@ void** g_slot = nullptr;
 bool g_installed = false;
 bool g_spsvSeen = false;
 long long g_allowed = 0;
+DlUnlockAllowPredicate g_allowPredicate = nullptr;
 unsigned long g_lastHealMs = 0;
 bool g_haveTriedHeal = false;
 
@@ -333,7 +334,8 @@ void __cdecl DlUnlock_Download_f() {
             path = a;
     }
     xcommand_fn target = g_orig;
-    if (path && dlunlock::AllowPath(path)) {
+    const bool predicateAllows = path && g_allowPredicate && g_allowPredicate(path);
+    if (path && (dlunlock::AllowPath(path) || predicateAllows)) {
         target = g_bypass;
         ++g_allowed;
         Clsv_SetDlAllowed(g_allowed);
@@ -346,6 +348,10 @@ void __cdecl DlUnlock_Download_f() {
 }
 
 }  // namespace
+
+void DlUnlock_SetAllowPredicate(DlUnlockAllowPredicate predicate) {
+    g_allowPredicate = predicate;
+}
 
 void DlUnlock_Tick() {
     if (!DlUnlock_Enabled()) {

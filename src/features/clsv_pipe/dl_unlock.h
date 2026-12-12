@@ -50,3 +50,11 @@ inline bool AllowPath(const char* req) {
 void DlUnlock_Tick();
 void DlUnlock_Shutdown();
 void DlUnlock_Status();
+
+/** Optional extra allowlist consulted by the download handler after the
+ *  exact pipe-path matcher. One predicate at a time (last registration
+ *  wins); pass nullptr to clear. Used by server_demo for per-player `.dm2`
+ *  capability exports (SPEC section 6.3). The predicate receives the
+ *  requested path verbatim and must do its own exact matching. */
+using DlUnlockAllowPredicate = bool (*)(const char* path);
+void DlUnlock_SetAllowPredicate(DlUnlockAllowPredicate predicate);

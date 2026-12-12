@@ -24,6 +24,9 @@
 #include "../profiles/cvar.h"
 #include "../profiles/gamepark/gamepark.h"
 #include "../profiles/stats/stats.h"
+#ifdef SOF_FEATURE_SERVER_DEMO
+#include "../server_demo/server_demo.h"
+#endif
 #include "lagometer/lagometer.h"
 #include "menu/menu.h"
 #include "minigames_api.h"
@@ -964,6 +967,15 @@ static bool MgTakeClientCommand(void* ent) {
         // privilege 0/1 slots. Never consumes — rcon auth and the map change
         // stay sofplus-side; the transfer fires only if the map loads.
         Gamepark_HandleClientCommand(ent, statsSlot, cmd, splitN, words);
+#ifdef SOF_FEATURE_SERVER_DEMO
+        // Demomap playback controls (svdemo_* words). Consumes only its own
+        // words; everything else falls through untouched.
+        if (ServerDemo_HandleClientCommand(ent, statsSlot, cmd, splitN, words)) {
+            g_argOverlay = false;
+            g_clientCmdArgvBase = 0;
+            return true;
+        }
+#endif
     }
     if (cmd && cmd[0]) {
         if (DispatchMinigameClientCmd(ent, cmd))

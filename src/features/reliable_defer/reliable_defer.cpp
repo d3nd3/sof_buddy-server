@@ -55,6 +55,8 @@ struct State {
 
 State g;
 
+RelDefTransmitObserver g_transmitObserver = nullptr;
+
 std::uintptr_t EngineBase() {
     return reinterpret_cast<std::uintptr_t>(GetModuleHandleA(nullptr));
 }
@@ -922,11 +924,17 @@ void reldef_SZ_Write(void* sb, void* data, int length,
                                         false, true);
 }
 
+void RelDef_SetTransmitObserver(RelDefTransmitObserver observer) {
+    reldef_internal::g_transmitObserver = observer;
+}
+
 void reldef_Netchan_Transmit(
     void* netchan, int length, void* data,
     detour_Netchan_Transmit::tNetchan_Transmit original) {
     if (!original)
         return;
+    if (reldef_internal::g_transmitObserver)
+        reldef_internal::g_transmitObserver(netchan, length, data);
     const int slot = reldef_internal::SlotFromNetchan(netchan);
     if (!reldef_internal::g.ready || !reldef_internal::g.enabled ||
         !reldef_internal::ReorderNetchan(slot, netchan, length, data, original))

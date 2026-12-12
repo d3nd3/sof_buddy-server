@@ -21,6 +21,11 @@ void* g_cvEntities = nullptr;
 void* g_cvInterval = nullptr;
 void* g_cvMaxMb = nullptr;
 void* g_cvDir = nullptr;
+void* g_cvPackets = nullptr;
+void* g_cvDemomapLoop = nullptr;
+void* g_cvDemomapAnyPlayer = nullptr;
+void* g_cvExportDir = nullptr;
+void* g_cvPlaying = nullptr;
 
 bool Readable(const void* ptr, std::size_t size) {
     auto addr = reinterpret_cast<std::uintptr_t>(ptr);
@@ -70,6 +75,17 @@ void ServerDemo_InitCvars() {
         Buddy_GetEngineCvar("_sofbuddy_svdemo_interval", "1", kCvarFlagArchive, nullptr);
     g_cvMaxMb = Buddy_GetEngineCvar("_sofbuddy_svdemo_max_mb", "64", kCvarFlagArchive, nullptr);
     g_cvDir = Buddy_GetEngineCvar("_sofbuddy_svdemo_dir", "demos", kCvarFlagArchive, nullptr);
+    g_cvPackets =
+        Buddy_GetEngineCvar("_sofbuddy_svdemo_packets", "0", kCvarFlagArchive, nullptr);
+    g_cvDemomapLoop =
+        Buddy_GetEngineCvar("_sofbuddy_svdemo_demomap_loop", "0", kCvarFlagArchive, nullptr);
+    g_cvDemomapAnyPlayer = Buddy_GetEngineCvar("_sofbuddy_svdemo_demomap_anyplayer", "1",
+                                               kCvarFlagArchive, nullptr);
+    g_cvExportDir =
+        Buddy_GetEngineCvar("_sofbuddy_svdemo_export_dir", "sofbuddy-demos", kCvarFlagArchive,
+                            nullptr);
+    g_cvPlaying =
+        Buddy_GetEngineCvar("_sofbuddy_svdemo_playing", "", kCvarFlagArchive, nullptr);
 }
 
 // The getters deliberately do *not* call Cvar_Get. They run from
@@ -111,4 +127,26 @@ unsigned long long ServerDemo_MaxBytes() {
 const char* ServerDemo_Dir() {
     const char* dir = CvarString(g_cvDir);
     return (dir && dir[0]) ? dir : "demos";
+}
+
+bool ServerDemo_PacketsEnabled() {
+    return CvarBool(g_cvPackets, false);
+}
+
+bool ServerDemo_DemomapLoop() {
+    return CvarBool(g_cvDemomapLoop, false);
+}
+
+bool ServerDemo_DemomapAnyPlayer() {
+    return CvarBool(g_cvDemomapAnyPlayer, false);
+}
+
+const char* ServerDemo_ExportDir() {
+    const char* dir = CvarString(g_cvExportDir);
+    return (dir && dir[0]) ? dir : "sofbuddy-demos";
+}
+
+const char* ServerDemo_PlayingName() {
+    const char* name = CvarString(g_cvPlaying);
+    return name ? name : "";
 }

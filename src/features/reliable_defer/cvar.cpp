@@ -128,6 +128,7 @@ RelDefPolicy RelDef_ReadPolicy() {
 }
 
 extern "C" void RelDef_Shutdown() {
+    RelDef_SetTransmitObserver(nullptr);
     g_outQueued.Restore();
     g_outDripped.Restore();
     g_outDropped.Restore();

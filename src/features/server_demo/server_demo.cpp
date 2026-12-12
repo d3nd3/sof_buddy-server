@@ -31,12 +31,23 @@
 //   level.mapname ............... gamex86+0x15CD20
 
 #include "cvar.h"
+#include "server_demo.h"
 #include "server_demo_format.h"
+#include "demo_index.h"
+#include "dm2_export.h"
 
 #include "buddy_import.h"
+#include "generated_detours.h"
 #include "generated_engine_pointers.h"
 #include "log.h"
+#ifdef SOF_FEATURE_RELIABLE_DEFER
+#include "../reliable_defer/cvar.h"
+#endif
+#ifdef SOF_FEATURE_CLSV_PIPE
+#include "../clsv_pipe/dl_unlock.h"
+#endif
 
+#include <cstdarg>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -91,6 +102,24 @@ constexpr int kEngineClientStateSpawned = 3;
 constexpr std::size_t kFlushThreshold = 64 * 1024;
 constexpr int kCmdNameOfs = 0x04;
 constexpr int kCmdFnOfs = 0x08;
+
+// Packet capture (SPEC section 3.1): engine client_t layout shared with
+// reliable_defer/engine.h (retail-verified there). Offsets are client_t
+// based: netchan at +0x526C, its sizebuf (message) at +0x52B4.
+constexpr unsigned kEngineClientNetchanOfs = 0x526C;
+constexpr unsigned kEngineClientMessageOfs = 0x52B4;
+constexpr unsigned kEngineClientReliableLenOfs = 0x92B8;
+constexpr unsigned kSzDataOfs = 0x04;
+constexpr unsigned kSzCursizeOfs = 0x0C;
+constexpr int kCsConnected = 2;  // client_state_t >= cs_connected captures signon
+constexpr std::size_t kPacketChunkMax = 65535;
+constexpr std::size_t kExportReadCap = 256u * 1024u * 1024u;
+
+// player_state_t pointer fields zeroed on disk; live values preserved when
+// stamping recorded state back (playback must not null them).
+constexpr unsigned kPsGunOfs = 108;
+constexpr unsigned kPsBodOfs = 124;
+constexpr unsigned long kExportExpiryMs = 15 * 60 * 1000;
 
 void* g_gameExport = nullptr;
 HMODULE g_gameModule = nullptr;
@@ -149,6 +178,84 @@ SlotActivity g_activity[kMaxClients + 1];
 std::string g_activityMap;
 
 void StopRecording(std::uint8_t reason);
+
+// ---------------------------------------------------------------------------
+// Demomap playback state (SPEC section 5) and `.dm2` export capabilities
+// (section 6.3). Playback stamps recorded state into live clients each tick
+// from the ClientEndServerFrame Post hook — the same point the recorder
+// captures from, so nothing else in the frame pipeline changes.
+// ---------------------------------------------------------------------------
+struct FileByteSource : svdemo::ByteSource {
+    std::FILE* file = nullptr;
+    std::uint64_t size = 0;
+
+    std::uint64_t Size() const override { return size; }
+    bool Read(std::uint64_t offset, void* dst, std::size_t n) override {
+        if (!file || !dst || offset + n < offset || offset + n > size)
+            return false;
+        if (offset > 0x7fffffffULL)
+            return false;  // fseek range guard; demos are capped far below this
+        if (std::fseek(file, static_cast<long>(offset), SEEK_SET) != 0)
+            return false;
+        return n == 0 || std::fread(dst, 1, n, file) == n;
+    }
+    void Close() {
+        if (file) {
+            std::fclose(file);
+            file = nullptr;
+        }
+        size = 0;
+    }
+};
+
+bool OpenByteSource(FileByteSource& src, const std::string& path) {
+    src.Close();
+    src.file = std::fopen(path.c_str(), "rb");
+    if (!src.file)
+        return false;
+    if (std::fseek(src.file, 0, SEEK_END) != 0) {
+        src.Close();
+        return false;
+    }
+    const long end = std::ftell(src.file);
+    if (end < 0) {
+        src.Close();
+        return false;
+    }
+    src.size = static_cast<std::uint64_t>(end);
+    return true;
+}
+
+struct PlaybackState {
+    bool active = false;         // demo validated + loaded, map matches
+    bool pending_resume = false; // _playing cvar set, waiting for its map
+    bool playing = true;
+    double speed = 1.0;
+    double playhead_ms = 0.0;    // in demo time_ms space
+    FileByteSource src;
+    svdemo::DemoIndex idx;
+    std::string name;            // sanitized base name (no extension)
+    std::string path;            // disk path
+    std::string pending_map;     // expected map while pending_resume
+    std::uint32_t last_tick_frame = 0;
+    bool tick_init = false;
+    int group_cache_idx = -1;
+    std::vector<svdemo::ClientFrame> group_cache;
+};
+
+PlaybackState g_play;
+int g_pov_slot1[kMaxClients + 1] = {};  // per-viewer POV (1-based slot, 0 = auto)
+
+struct ExportCapability {
+    std::string serve_path;  // userdir-relative path the client downloads
+    std::string disk_path;   // path for unlink
+    int slot1 = 0;
+    unsigned long expiry_tick = 0;
+    bool consumed = false;
+};
+
+std::vector<ExportCapability> g_exports;
+unsigned long g_packet_drops = 0;
 
 // ---------------------------------------------------------------------------
 // Memory / module validation (same helpers as the other server features).
@@ -745,6 +852,11 @@ void StopRecording(std::uint8_t reason) {
 bool StartRecording(const char* requested, bool automatic) {
     if (g_rec.active || g_rec.file)
         return false;
+    if (g_play.active || g_play.pending_resume) {
+        if (!g_shuttingDown)
+            Buddy_DebugPrintf("[svdemo] demomap active; svdemo_demomap_stop it first\n");
+        return false;
+    }
     if (!ServerDemo_Enabled()) {
         Buddy_DebugPrintf("[svdemo] recorder is disabled (_sofbuddy_svdemo 0)\n");
         return false;
@@ -931,6 +1043,844 @@ void CaptureClient(void* ent) {
 }
 
 // ---------------------------------------------------------------------------
+// Demomap: load, stamp, controls state (SPEC section 5).
+// ---------------------------------------------------------------------------
+bool MapNameEquals(const std::string& a, const std::string& b) {
+    return _stricmp(a.c_str(), b.c_str()) == 0;
+}
+
+void QueueCbufLine(const std::string& line) {
+    auto add = detour_Cbuf_AddText::oCbuf_AddText;
+    if (!add || !IsExecutableCodeAddress(reinterpret_cast<const void*>(add)))
+        return;
+    char buf[512];
+    std::snprintf(buf, sizeof(buf), "%s", line.c_str());
+    add(buf);
+}
+
+void SetPlayingCvar(const char* base_name) {
+    QueueCbufLine(std::string("set _sofbuddy_svdemo_playing \"") +
+                  (base_name ? base_name : "") + "\"\n");
+}
+
+void ClearPlayingCvar() {
+    QueueCbufLine("set _sofbuddy_svdemo_playing \"\"\n");
+}
+
+// Resolves a user-supplied demo name to <userdir>/<dir>/<name>.sbd plus the
+// sanitized base name. Traversal-safe: SanitizeName maps '/' to '_'.
+bool ResolveDemoPath(const char* requested, char* out_path, std::size_t cap,
+                     char* out_base, std::size_t base_cap) {
+    if (!requested || !requested[0] || !out_path || cap == 0)
+        return false;
+    char base[80];
+    SanitizeName(requested, base, sizeof(base));
+    const std::size_t n = std::strlen(base);
+    if (n > 4 && std::strcmp(base + n - 4, ".sbd") == 0)
+        base[n - 4] = '\0';
+    if (out_base && base_cap)
+        std::snprintf(out_base, base_cap, "%s", base);
+    const char* user = g_userdir.empty() ? "." : g_userdir.c_str();
+    std::snprintf(out_path, cap, "%s/%s/%s.sbd", user, ServerDemo_Dir(), base);
+    return out_path[0] != '\0';
+}
+
+void UnloadDemo() {
+    g_play.src.Close();
+    g_play.active = false;
+    g_play.idx = svdemo::DemoIndex();
+    g_play.group_cache.clear();
+    g_play.group_cache_idx = -1;
+    g_play.tick_init = false;
+    g_play.name.clear();
+    g_play.path.clear();
+}
+
+void LogConfigstringCheck() {
+    HMODULE exe = ExeMod();
+    if (!IsValidModuleRva(exe, kRvaConfigStrings, kConfigStringSize))
+        return;
+    char* base = reinterpret_cast<char*>(exe) + kRvaConfigStrings;
+    const bool whole = IsSafeMemoryBlock(
+        base, static_cast<std::size_t>(kConfigStringCount) * kConfigStringSize);
+    int mismatch = 0, compared = 0;
+    for (int i = 35; i <= 1415; ++i) {
+        auto it = g_play.idx.configstrings.find(static_cast<std::uint16_t>(i));
+        if (it == g_play.idx.configstrings.end() || it->second.empty())
+            continue;
+        char* s = base + static_cast<unsigned>(i) * kConfigStringSize;
+        if (!whole && !IsSafeMemoryBlock(s, kConfigStringSize))
+            continue;
+        const std::string live = FixedString(s, kConfigStringSize);
+        if (live.empty())
+            continue;
+        ++compared;
+        if (live != it->second)
+            ++mismatch;
+    }
+    if (mismatch > 0)
+        Buddy_DebugPrintf("[svdemo] demomap: %d/%d model/skin configstrings differ "
+                          "from recording (models may misresolve)\n",
+                          mismatch, compared);
+}
+
+// Loads + validates a demo into g_play. Caller guarantees the map matches.
+bool LoadDemoValidated(const char* path, const char* base, std::string& err) {
+    UnloadDemo();
+    if (!OpenByteSource(g_play.src, path)) {
+        err = "cannot open file";
+        return false;
+    }
+    if (!svdemo::BuildIndex(g_play.src, g_play.idx, err)) {
+        g_play.src.Close();
+        return false;
+    }
+    if (!g_play.idx.has_end) {
+        err = "no END chunk (incomplete/truncated)";
+        g_play.src.Close();
+        return false;
+    }
+    if (g_play.idx.frames.empty() || g_play.idx.client_frames == 0) {
+        err = "no recorded frames";
+        g_play.src.Close();
+        return false;
+    }
+    g_play.path = path;
+    g_play.name = base;
+    g_play.active = true;
+    g_play.playing = true;
+    g_play.speed = 1.0;
+    g_play.playhead_ms = g_play.idx.first_time_ms;
+    g_play.pending_resume = false;
+    LogConfigstringCheck();
+    return true;
+}
+
+int PlayheadEntryIndex() {
+    if (g_play.idx.frames.empty())
+        return -1;
+    int i = svdemo::FrameIndexAtOrBefore(
+        g_play.idx, static_cast<std::uint32_t>(g_play.playhead_ms));
+    if (i < 0)
+        i = 0;
+    if (i >= static_cast<int>(g_play.idx.frames.size()))
+        i = static_cast<int>(g_play.idx.frames.size()) - 1;
+    return i;
+}
+
+const std::vector<svdemo::ClientFrame>* GroupAt(int entry_idx) {
+    if (entry_idx < 0)
+        return nullptr;
+    if (g_play.group_cache_idx == entry_idx)
+        return &g_play.group_cache;
+    std::vector<svdemo::ClientFrame> fresh;
+    if (!svdemo::ReadFrameGroup(g_play.src, g_play.idx,
+                                static_cast<std::size_t>(entry_idx), fresh))
+        return nullptr;
+    g_play.group_cache = std::move(fresh);
+    g_play.group_cache_idx = entry_idx;
+    return &g_play.group_cache;
+}
+
+char* EdictForSlot(int slot1) {
+    char* edicts = Edicts();
+    if (!edicts || slot1 < 1)
+        return nullptr;
+    return edicts + static_cast<unsigned>(slot1) *
+                        static_cast<unsigned>(EdictStride());
+}
+
+// Stamp every recorded slot's ghost body + player state at the playhead.
+void StampGhosts() {
+    const std::vector<svdemo::ClientFrame>* group = GroupAt(PlayheadEntryIndex());
+    if (!group)
+        return;
+    for (const svdemo::ClientFrame& cf : *group) {
+        char* ent = EdictForSlot(cf.slot);
+        if (!ent || !IsSafeMemoryBlock(ent, sizeof(cf.es)))
+            continue;
+        if (cf.flags & svdemo::kClientFlagHasEntity)
+            std::memcpy(ent, &cf.es, sizeof(cf.es));
+        void* client = ClientForEnt(ent);
+        if (!client || !IsSafeMemoryBlock(client, sizeof(cf.ps)))
+            continue;
+        const std::uint32_t gun =
+            *reinterpret_cast<const std::uint32_t*>(
+                static_cast<char*>(client) + kPsGunOfs);
+        const std::uint32_t bod =
+            *reinterpret_cast<const std::uint32_t*>(
+                static_cast<char*>(client) + kPsBodOfs);
+        std::memcpy(client, &cf.ps, sizeof(cf.ps));
+        *reinterpret_cast<std::uint32_t*>(static_cast<char*>(client) + kPsGunOfs) = gun;
+        *reinterpret_cast<std::uint32_t*>(static_cast<char*>(client) + kPsBodOfs) = bod;
+    }
+}
+
+bool FindSlotInGroup(const std::vector<svdemo::ClientFrame>& group, int slot1,
+                     svdemo::ClientFrame& out) {
+    for (const svdemo::ClientFrame& cf : group) {
+        if (cf.slot == slot1) {
+            out = cf;
+            return true;
+        }
+    }
+    return false;
+}
+
+// POV frame for a viewer: current entry first, then backwards (bounded) so a
+// slot that briefly has no recorded frame keeps its last camera.
+bool FindPovFrame(int entry_idx, int pov_slot1, svdemo::ClientFrame& out) {
+    if (const std::vector<svdemo::ClientFrame>* group = GroupAt(entry_idx)) {
+        if (FindSlotInGroup(*group, pov_slot1, out))
+            return true;
+    }
+    const int floor_idx = entry_idx - 100 < 0 ? 0 : entry_idx - 100;
+    std::vector<svdemo::ClientFrame> group;
+    for (int i = entry_idx - 1; i >= floor_idx; --i) {
+        if (!svdemo::ReadFrameGroup(g_play.src, g_play.idx,
+                                    static_cast<std::size_t>(i), group))
+            return false;
+        if (FindSlotInGroup(group, pov_slot1, out))
+            return true;
+    }
+    return false;
+}
+
+int AutoPovSlot(int entry_idx) {
+    if (const std::vector<svdemo::ClientFrame>* group = GroupAt(entry_idx)) {
+        if (!group->empty())
+            return (*group)[0].slot;
+    }
+    return 0;
+}
+
+// Stamp one viewer's camera from its POV slot's recorded frame. Weapon/Gun
+// pointer fields stay live; only view-relevant fields are copied.
+void StampCamera(void* ent) {
+    void* client = ClientForEnt(ent);
+    const int viewer_slot = SlotForEnt(ent);
+    if (!client || viewer_slot < 1 || viewer_slot > kMaxClients)
+        return;
+    const int entry_idx = PlayheadEntryIndex();
+    int pov_slot = g_pov_slot1[viewer_slot];
+    if (pov_slot < 1)
+        pov_slot = AutoPovSlot(entry_idx);
+    if (pov_slot < 1)
+        return;
+    svdemo::ClientFrame cf;
+    if (!FindPovFrame(entry_idx, pov_slot, cf) && pov_slot != viewer_slot) {
+        // Explicit POV absent recently: fall back to own slot, then auto.
+        if (!FindPovFrame(entry_idx, viewer_slot, cf))
+            return;
+    }
+    char* dst = static_cast<char*>(client);
+    const char* srcp = reinterpret_cast<const char*>(&cf.ps);
+    std::memcpy(dst + 0, srcp + 0, 28);     // pmove (origin/velocity/type)
+    std::memcpy(dst + 28, srcp + 28, 24);   // viewangles + viewoffset
+    std::memcpy(dst + 112, srcp + 112, 10); // gun uuid/type/clip/ammo/reload
+    std::memcpy(dst + 148, srcp + 148, 4);  // fov
+    std::memcpy(dst + 164, srcp + 164, 32); // stats[16] (HUD)
+}
+
+// One demomap tick for this client frame. Returns true when demomap owns
+// the tick (caller skips recording).
+bool PlaybackPost(void* ent) {
+    if (!g_play.active)
+        return false;
+    const std::uint32_t tf = LevelFrame();
+    if (!g_play.tick_init || tf != g_play.last_tick_frame) {
+        if (g_play.tick_init && g_play.playing && tf > g_play.last_tick_frame &&
+            tf - g_play.last_tick_frame <= 4) {
+            g_play.playhead_ms +=
+                100.0 * g_play.speed * (tf - g_play.last_tick_frame);
+            if (g_play.playhead_ms >= g_play.idx.last_time_ms) {
+                if (ServerDemo_DemomapLoop()) {
+                    g_play.playhead_ms = g_play.idx.first_time_ms;
+                } else {
+                    g_play.playhead_ms = g_play.idx.last_time_ms;
+                    g_play.playing = false;
+                }
+            }
+        }
+        g_play.last_tick_frame = tf;
+        g_play.tick_init = true;
+        StampGhosts();
+    }
+    StampCamera(ent);
+    return true;
+}
+
+std::string LatestRosterName(int slot1, std::uint32_t at_frame) {
+    std::string name;
+    for (const svdemo::RosterEntry& r : g_play.idx.rosters) {
+        if (r.slot == slot1 && r.frame <= at_frame)
+            name = r.name;
+    }
+    return name;
+}
+
+bool StartDemomap(const char* requested, std::string& msg) {
+    if (!ServerDemo_Enabled()) {
+        msg = "svdemo is disabled (_sofbuddy_svdemo 0)";
+        return false;
+    }
+    if (g_rec.active) {
+        msg = "recording active; svdemo_stop it first";
+        return false;
+    }
+    char path[512];
+    char base[80];
+    if (!ResolveDemoPath(requested, path, sizeof(path), base, sizeof(base))) {
+        msg = "usage: svdemo_demomap <name>";
+        return false;
+    }
+    // Peek-validate before touching current state or the map.
+    FileByteSource peek;
+    svdemo::DemoIndex peek_idx;
+    std::string err;
+    if (!OpenByteSource(peek, path)) {
+        msg = std::string("demo not found: ") + path;
+        return false;
+    }
+    const bool built = svdemo::BuildIndex(peek, peek_idx, err);
+    peek.Close();
+    if (!built) {
+        msg = "invalid demo: " + err;
+        return false;
+    }
+    if (!peek_idx.has_end || peek_idx.frames.empty()) {
+        msg = "demo incomplete (no END chunk / no frames)";
+        return false;
+    }
+    const std::string demo_map = peek_idx.header.map_name;
+    UnloadDemo();
+    g_play.name = base;
+    g_play.path = path;
+    if (!MapNameEquals(demo_map, LevelMapName())) {
+        // One insert containing both lines: cmdpark's level-change detection
+        // keeps the pair in cmd_text in order across the map change.
+        QueueCbufLine(std::string("set _sofbuddy_svdemo_playing \"") + base +
+                      "\"\nmap " + demo_map + "\n");
+        g_play.pending_resume = true;
+        g_play.pending_map = demo_map;
+        msg = "switching to map " + demo_map + " for demo " + base;
+        return true;
+    }
+    SetPlayingCvar(base);
+    if (!LoadDemoValidated(path, base, err)) {
+        msg = "load failed: " + err;
+        ClearPlayingCvar();
+        return false;
+    }
+    msg = std::string("demomap: ") + base + " (" + demo_map + ")";
+    return true;
+}
+
+void StopDemomap() {
+    UnloadDemo();
+    g_play.pending_resume = false;
+    g_play.pending_map.clear();
+    ClearPlayingCvar();
+    std::memset(g_pov_slot1, 0, sizeof(g_pov_slot1));
+}
+
+// Lazy resume after a map change (also covers cvar intent restored at boot).
+void TryResumePending() {
+    if (!g_play.pending_resume || g_play.active || g_rec.active)
+        return;
+    const std::string map = LevelMapName();
+    if (map.empty() || !MapNameEquals(map, g_play.pending_map))
+        return;
+    std::string err;
+    if (LoadDemoValidated(g_play.path.c_str(), g_play.name.c_str(), err)) {
+        Buddy_DebugPrintf("[svdemo] demomap resumed: %s\n", g_play.name.c_str());
+    } else {
+        Buddy_DebugPrintf("[svdemo] demomap resume failed (%s): %s\n",
+                          g_play.name.c_str(), err.c_str());
+        g_play.pending_resume = false;
+        ClearPlayingCvar();
+    }
+}
+
+// Expired/consumed `.dm2` capability files are unlinked here (never at the
+// download handler: the engine loads the file synchronously, so unlinking
+// on the next tick is safe and race-free).
+void SweepExports() {
+    if (g_exports.empty())
+        return;
+    const unsigned long now = GetTickCount();
+    for (std::size_t i = g_exports.size(); i-- > 0;) {
+        const ExportCapability& cap = g_exports[i];
+        if (cap.consumed || (now >= cap.expiry_tick)) {
+            std::remove(cap.disk_path.c_str());
+            g_exports.erase(g_exports.begin() + static_cast<std::ptrdiff_t>(i));
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Packet capture (SPEC section 3.1), registered as a reliable_defer
+// Netchan_Transmit observer: runs before any reordering, with the raw
+// (netchan, length, data) arguments. Reliable increment sampling follows
+// the SoF++ nix recorder: bytes exist in chan->message only until the
+// engine moves them into reliable_buf inside Netchan_Transmit, and only
+// when reliable_length == 0.
+// ---------------------------------------------------------------------------
+int Slot0FromNetchan(void* netchan) {
+    if (!netchan)
+        return -1;
+    HMODULE exe = ExeMod();
+    if (!IsValidModuleRva(exe, kRvaSvsClients, sizeof(void*)))
+        return -1;
+    char* clients = *reinterpret_cast<char**>(
+        reinterpret_cast<char*>(exe) + kRvaSvsClients);
+    if (!IsSafeMemoryBlock(clients, 1))
+        return -1;
+    const std::uintptr_t base =
+        reinterpret_cast<std::uintptr_t>(clients) + kEngineClientNetchanOfs;
+    const std::uintptr_t value = reinterpret_cast<std::uintptr_t>(netchan);
+    if (value < base)
+        return -1;
+    const std::uintptr_t delta = value - base;
+    if (delta % kEngineClientStride)
+        return -1;
+    const int slot0 = static_cast<int>(delta / kEngineClientStride);
+    return (slot0 >= 0 && slot0 < MaxClients()) ? slot0 : -1;
+}
+
+void PacketTransmitObserver(void* netchan, int length, void* data) {
+    if (!g_rec.active || !ServerDemo_PacketsEnabled())
+        return;
+    const int slot0 = Slot0FromNetchan(netchan);
+    if (slot0 < 0)
+        return;
+    HMODULE exe = ExeMod();
+    char* clients = *reinterpret_cast<char**>(
+        reinterpret_cast<char*>(exe) + kRvaSvsClients);
+    char* cl = clients + static_cast<unsigned>(slot0) * kEngineClientStride;
+    const int state = *reinterpret_cast<const int*>(cl);
+    if (state < kCsConnected)
+        return;  // capture from cs_connected so the signon burst is included
+
+    std::vector<std::uint8_t> rel;
+    if (*reinterpret_cast<const int*>(cl + kEngineClientReliableLenOfs) == 0) {
+        char* msg = cl + kEngineClientMessageOfs;
+        const int cur = *reinterpret_cast<const int*>(msg + kSzCursizeOfs);
+        char* src = *reinterpret_cast<char**>(msg + kSzDataOfs);
+        if (cur > 0 && cur <= 0x20000 && src && IsSafeMemoryBlock(src, cur)) {
+            rel.assign(reinterpret_cast<const std::uint8_t*>(src),
+                       reinterpret_cast<const std::uint8_t*>(src) + cur);
+        } else if (cur > 0 && ++g_packet_drops == 1) {
+            Buddy_DebugPrintf("[svdemo] dropped oversized reliable capture\n");
+        }
+    }
+    std::vector<std::uint8_t> unrel;
+    if (length > 0 && data && IsSafeMemoryBlock(data, length)) {
+        unrel.assign(static_cast<const std::uint8_t*>(data),
+                     static_cast<const std::uint8_t*>(data) + length);
+    } else if (length > 0 && ++g_packet_drops <= 2) {
+        Buddy_DebugPrintf("[svdemo] dropped unreadable unreliable capture\n");
+    }
+    if (rel.empty() && unrel.empty())
+        return;
+    if (unrel.size() + 14 > kPacketChunkMax) {
+        if (++g_packet_drops <= 2)
+            Buddy_DebugPrintf("[svdemo] dropped oversized unreliable datagram\n");
+        return;
+    }
+    const std::uint32_t frame = LevelFrame();
+    const std::uint32_t tms = LevelTimeMs();
+    std::size_t off = 0;
+    bool first = true;
+    do {
+        const std::size_t room = kPacketChunkMax - 14 - (first ? unrel.size() : 0);
+        const std::size_t piece = (rel.size() - off) < room ? (rel.size() - off) : room;
+        const bool more = off + piece < rel.size();
+        svdemo::PacketFrame pkt;
+        pkt.frame = frame;
+        pkt.time_ms = tms;
+        pkt.slot = static_cast<std::uint8_t>(slot0);
+        pkt.flags = static_cast<std::uint8_t>(
+            (piece > 0 ? svdemo::kPacketFlagHasReliable : 0) |
+            (more ? svdemo::kPacketFlagReliableMore : 0));
+        pkt.rel.assign(rel.begin() + static_cast<std::ptrdiff_t>(off),
+                       rel.begin() + static_cast<std::ptrdiff_t>(off + piece));
+        if (first)
+            pkt.unrel = unrel;
+        std::vector<std::uint8_t> chunk;
+        chunk.reserve(14 + pkt.rel.size() + pkt.unrel.size());
+        svdemo::WritePacketFrame(chunk, pkt);
+        if (!AppendChunk(chunk))
+            return;
+        off += piece;
+        first = false;
+    } while (off < rel.size());
+}
+
+// ---------------------------------------------------------------------------
+// `.dm2` export + per-player capability download (SPEC section 6.3).
+// ---------------------------------------------------------------------------
+extern "C" BOOLEAN __stdcall SystemFunction036(void* RandomBuffer,
+                                               unsigned long RandomBufferLength);
+
+bool PathEqualsFold(const std::string& a, const char* b) {
+    if (!b)
+        return false;
+    std::size_t i = 0;
+    for (; a[i] && b[i]; ++i) {
+        char ca = a[i], cb = b[i];
+        if (ca == '\\')
+            ca = '/';
+        if (cb == '\\')
+            cb = '/';
+        if (ca >= 'A' && ca <= 'Z')
+            ca = static_cast<char>(ca - 'A' + 'a');
+        if (cb >= 'A' && cb <= 'Z')
+            cb = static_cast<char>(cb - 'A' + 'a');
+        if (ca != cb)
+            return false;
+    }
+    return a[i] == '\0' && b[i] == '\0';
+}
+
+bool DownloadAllowPredicate(const char* path) {
+    if (!path)
+        return false;
+    const unsigned long now = GetTickCount();
+    for (ExportCapability& cap : g_exports) {
+        if (PathEqualsFold(cap.serve_path, path)) {
+            if (now >= cap.expiry_tick || cap.consumed)
+                return false;
+            cap.consumed = true;  // one-shot; SweepExports unlinks next tick
+            return true;
+        }
+    }
+    return false;
+}
+
+bool GenerateExport(int viewer_slot1, int pov_slot1, std::string& reply,
+                    std::string& serve_path_out) {
+    if (!g_play.active) {
+        reply = "demomap is not playing";
+        return false;
+    }
+    std::vector<svdemo::PacketFrame> pkts;
+    if (!svdemo::ReadPackets(g_play.src, g_play.idx,
+                             static_cast<std::uint8_t>(pov_slot1 - 1), pkts,
+                             kExportReadCap)) {
+        reply = "could not read packet data from recording";
+        return false;
+    }
+    const svdemo::Dm2Result result = svdemo::ExportDm2(std::move(pkts));
+    if (!result.ok) {
+        reply = result.error;
+        return false;
+    }
+    unsigned char rnd[8] = {};
+    if (!SystemFunction036(rnd, sizeof(rnd))) {
+        const unsigned long t = GetTickCount();
+        for (int i = 0; i < 8; ++i)
+            rnd[i] = static_cast<unsigned char>((t >> (i % 4 * 8)) & 0xff) ^
+                     static_cast<unsigned char>(i * 37);
+    }
+    char token[17];
+    std::snprintf(token, sizeof(token),
+                  "%02x%02x%02x%02x%02x%02x%02x%02x", rnd[0], rnd[1], rnd[2],
+                  rnd[3], rnd[4], rnd[5], rnd[6], rnd[7]);
+    const char* user = g_userdir.empty() ? "." : g_userdir.c_str();
+    char serve_path[256];
+    std::snprintf(serve_path, sizeof(serve_path), "%s/%s-%s.dm2",
+                  ServerDemo_ExportDir(), g_play.name.c_str(), token);
+    char disk_path[512];
+    std::snprintf(disk_path, sizeof(disk_path), "%s/%s", user, serve_path);
+    char mutable_path[512];
+    std::snprintf(mutable_path, sizeof(mutable_path), "%s", disk_path);
+    Buddy_FS_CreatePath(mutable_path);
+    std::FILE* f = std::fopen(disk_path, "wb");
+    if (!f) {
+        reply = "cannot create export file";
+        return false;
+    }
+    const std::size_t written = std::fwrite(result.bytes.data(), 1, result.bytes.size(), f);
+    const int close_rc = std::fclose(f);
+    if (written != result.bytes.size() || close_rc != 0) {
+        std::remove(disk_path);
+        reply = "export write failed";
+        return false;
+    }
+    // Fail closed: never promise a download the engine FS cannot serve.
+    void* loaded = nullptr;
+    const int loaded_len = Buddy_FS_LoadFile(serve_path, &loaded, false);
+    const bool servable = loaded && loaded_len == static_cast<int>(result.bytes.size());
+    if (loaded)
+        Buddy_FS_FreeFile(loaded);
+    if (!servable) {
+        std::remove(disk_path);
+        reply = "export is not servable by the engine filesystem";
+        return false;
+    }
+    // One live export per player: replace (and unlink) any previous one.
+    for (std::size_t i = g_exports.size(); i-- > 0;) {
+        if (g_exports[i].slot1 == viewer_slot1) {
+            std::remove(g_exports[i].disk_path.c_str());
+            g_exports.erase(g_exports.begin() + static_cast<std::ptrdiff_t>(i));
+        }
+    }
+    ExportCapability cap;
+    cap.serve_path = serve_path;
+    cap.disk_path = disk_path;
+    cap.slot1 = viewer_slot1;
+    cap.expiry_tick = GetTickCount() + kExportExpiryMs;
+    g_exports.push_back(std::move(cap));
+    serve_path_out = serve_path;
+    reply = "export ready (" + std::to_string(result.bytes.size()) +
+            " bytes, one-time download)";
+    return true;
+}
+
+// ---------------------------------------------------------------------------
+// Player demomap commands (SPEC section 5.4). Internal impl; the public seam
+// ServerDemo_HandleClientCommand (below, outside the anonymous namespace)
+// normalizes cmd/words into argv and dispatches here.
+// ---------------------------------------------------------------------------
+std::string LowerAscii(const std::string& s) {
+    std::string out = s;
+    for (char& c : out)
+        if (c >= 'A' && c <= 'Z')
+            c = static_cast<char>(c - 'A' + 'a');
+    return out;
+}
+
+void ClientReply(void* ent, const char* fmt, ...) {
+    char buf[512];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(buf, sizeof(buf), fmt, ap);
+    va_end(ap);
+    Buddy_ClientPrintf(ent, 2, "%s", buf);
+}
+
+std::string FmtClock(std::uint32_t ms) {
+    char buf[32];
+    std::snprintf(buf, sizeof(buf), "%u:%02u", ms / 60000u, (ms / 1000u) % 60u);
+    return buf;
+}
+
+// Player-facing position is relative to the demo start, not absolute level
+// time (recordings rarely start at level ms 0).
+std::string DemoClock() {
+    const double rel = g_play.playhead_ms - g_play.idx.first_time_ms;
+    return FmtClock(rel > 0.0 ? static_cast<std::uint32_t>(rel) : 0u);
+}
+
+int ResolvePovArg(const std::string& arg, std::uint32_t at_frame) {
+    if (arg.empty())
+        return 0;
+    char* end = nullptr;
+    const long n = std::strtol(arg.c_str(), &end, 10);
+    if (end && *end == '\0' && n >= 1 && n <= MaxClients())
+        return static_cast<int>(n);
+    const std::string want = LowerAscii(arg);
+    for (int slot = 1; slot <= MaxClients(); ++slot) {
+        const std::string name = LatestRosterName(slot, at_frame);
+        if (!name.empty() && LowerAscii(name) == want)
+            return slot;
+    }
+    return 0;
+}
+
+int ViewerPovSlot(int viewer_slot1) {
+    if (viewer_slot1 < 1 || viewer_slot1 > kMaxClients)
+        return AutoPovSlot(PlayheadEntryIndex());
+    const int pov = g_pov_slot1[viewer_slot1];
+    return pov >= 1 ? pov : AutoPovSlot(PlayheadEntryIndex());
+}
+
+bool DemomapClientCommand(void* ent, const std::vector<std::string>& args) {
+    if (args.empty())
+        return false;
+    std::string verb = LowerAscii(args[0]);
+    if (!verb.empty() && verb[0] == '.')
+        verb.erase(verb.begin());  // say-box dot form (.svdemo_now)
+    const std::string arg = args.size() > 1 ? args[1] : std::string();
+    const int viewer_slot = SlotForEnt(ent);
+
+    if (verb == "svdemo_list") {
+        const char* user = g_userdir.empty() ? "." : g_userdir.c_str();
+        std::string pat = std::string(user) + "/" + ServerDemo_Dir() + "/*.sbd";
+        WIN32_FIND_DATAA fd = {};
+        HANDLE h = FindFirstFileA(pat.c_str(), &fd);
+        if (h == INVALID_HANDLE_VALUE) {
+            ClientReply(ent, "[svdemo] no recordings in %s/%s\n", user, ServerDemo_Dir());
+            return true;
+        }
+        int shown = 0;
+        do {
+            if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
+                continue;
+            const unsigned long kb =
+                (fd.nFileSizeHigh * 65536UL + fd.nFileSizeLow) / 1024UL;
+            ClientReply(ent, "[svdemo] %s (%lu KB)\n", fd.cFileName, kb);
+            if (++shown >= 32) {
+                ClientReply(ent, "[svdemo] ... (more)\n");
+                break;
+            }
+        } while (FindNextFileA(h, &fd));
+        FindClose(h);
+        if (shown == 0)
+            ClientReply(ent, "[svdemo] no recordings in %s/%s\n", user, ServerDemo_Dir());
+        return true;
+    }
+
+    if (verb == "svdemo_pick") {
+        if (!ServerDemo_DemomapAnyPlayer()) {
+            ClientReply(ent, "[svdemo] picking is console-only right now\n");
+            return true;
+        }
+        std::string msg;
+        StartDemomap(arg.c_str(), msg);
+        ClientReply(ent, "[svdemo] %s\n", msg.c_str());
+        return true;
+    }
+
+    const bool isSession = verb == "svdemo_pause" || verb == "svdemo_play" ||
+                           verb == "svdemo_ff" || verb == "svdemo_rw" ||
+                           verb == "svdemo_goto" || verb == "svdemo_speed";
+    const bool isViewer = verb == "svdemo_pov" || verb == "svdemo_pov_next" ||
+                          verb == "svdemo_pov_prev" || verb == "svdemo_now" ||
+                          verb == "svdemo_download";
+    if (!isSession && !isViewer)
+        return false;
+
+    if (!g_play.active) {
+        ClientReply(ent, "[svdemo] demomap is not playing (svdemo_list, then svdemo_pick <name>)\n");
+        return true;
+    }
+    const std::uint32_t cur_frame =
+        g_play.idx.frames[static_cast<std::size_t>(PlayheadEntryIndex())].frame;
+
+    if (verb == "svdemo_pause") {
+        g_play.playing = false;
+        ClientReply(ent, "[svdemo] paused at %s\n",
+                    DemoClock().c_str());
+    } else if (verb == "svdemo_play") {
+        g_play.playing = true;
+        ClientReply(ent, "[svdemo] playing (speed %.2g)\n", g_play.speed);
+    } else if (verb == "svdemo_ff" || verb == "svdemo_rw") {
+        double sec = std::atof(arg.c_str());
+        if (sec < 0)
+            sec = 0;
+        if (sec > 3600)
+            sec = 3600;
+        const double delta = sec * 1000.0 * (verb == "svdemo_ff" ? 1.0 : -1.0);
+        g_play.playhead_ms += delta;
+        if (g_play.playhead_ms < g_play.idx.first_time_ms)
+            g_play.playhead_ms = g_play.idx.first_time_ms;
+        if (g_play.playhead_ms > g_play.idx.last_time_ms)
+            g_play.playhead_ms = g_play.idx.last_time_ms;
+        ClientReply(ent, "[svdemo] %s -> %s\n", verb.c_str(),
+                    DemoClock().c_str());
+    } else if (verb == "svdemo_goto") {
+        double target_ms = 0;
+        if (!arg.empty() && arg.back() == '%') {
+            double pct = std::atof(arg.c_str());
+            if (pct < 0)
+                pct = 0;
+            if (pct > 100)
+                pct = 100;
+            const double span = static_cast<double>(
+                g_play.idx.last_time_ms - g_play.idx.first_time_ms);
+            target_ms = g_play.idx.first_time_ms + span * pct / 100.0;
+        } else {
+            target_ms = g_play.idx.first_time_ms + std::atof(arg.c_str()) * 1000.0;
+        }
+        if (target_ms < g_play.idx.first_time_ms)
+            target_ms = g_play.idx.first_time_ms;
+        if (target_ms > g_play.idx.last_time_ms)
+            target_ms = g_play.idx.last_time_ms;
+        g_play.playhead_ms = target_ms;
+        ClientReply(ent, "[svdemo] goto %s\n",
+                    DemoClock().c_str());
+    } else if (verb == "svdemo_speed") {
+        if (arg.empty()) {
+            ClientReply(ent, "[svdemo] speed %.2g\n", g_play.speed);
+        } else {
+            double s = std::atof(arg.c_str());
+            if (s < 0.1)
+                s = 0.1;
+            if (s > 8.0)
+                s = 8.0;
+            g_play.speed = s;
+            ClientReply(ent, "[svdemo] speed %.2g\n", g_play.speed);
+        }
+    } else if (verb == "svdemo_pov") {
+        const int slot = ResolvePovArg(arg, cur_frame);
+        if (slot < 1 || viewer_slot < 1) {
+            ClientReply(ent, "[svdemo] no such recorded player: %s\n", arg.c_str());
+        } else {
+            g_pov_slot1[viewer_slot] = slot;
+            ClientReply(ent, "[svdemo] POV: %s (slot %d)\n",
+                        LatestRosterName(slot, cur_frame).c_str(), slot);
+        }
+    } else if (verb == "svdemo_pov_next" || verb == "svdemo_pov_prev") {
+        const std::vector<svdemo::ClientFrame>* group = GroupAt(PlayheadEntryIndex());
+        if (!group || group->empty() || viewer_slot < 1) {
+            ClientReply(ent, "[svdemo] no recorded players at this point\n");
+        } else {
+            std::vector<int> slots;
+            for (const svdemo::ClientFrame& cf : *group)
+                slots.push_back(cf.slot);
+            const int current = ViewerPovSlot(viewer_slot);
+            int pos = 0;
+            for (int i = 0; i < static_cast<int>(slots.size()); ++i)
+                if (slots[static_cast<std::size_t>(i)] == current)
+                    pos = i;
+            const int step = verb == "svdemo_pov_next" ? 1 : -1;
+            int next = pos + step;
+            if (next < 0)
+                next = static_cast<int>(slots.size()) - 1;
+            if (next >= static_cast<int>(slots.size()))
+                next = 0;
+            const int slot = slots[static_cast<std::size_t>(next)];
+            g_pov_slot1[viewer_slot] = slot;
+            ClientReply(ent, "[svdemo] POV: %s (slot %d)\n",
+                        LatestRosterName(slot, cur_frame).c_str(), slot);
+        }
+    } else if (verb == "svdemo_now") {
+        const int pov = ViewerPovSlot(viewer_slot);
+        ClientReply(ent,
+                    "[svdemo] %s @ %s / %s, %s, speed %.2g, POV %s (slot %d)\n",
+                    g_play.name.c_str(),
+                    DemoClock().c_str(),
+                    FmtClock(g_play.idx.last_time_ms - g_play.idx.first_time_ms).c_str(),
+                    g_play.playing ? "playing" : "paused", g_play.speed,
+                    pov >= 1 ? LatestRosterName(pov, cur_frame).c_str() : "?",
+                    pov);
+    } else if (verb == "svdemo_download") {
+        if (viewer_slot < 1) {
+            ClientReply(ent, "[svdemo] cannot identify your slot\n");
+            return true;
+        }
+        int pov = 0;
+        if (!arg.empty())
+            pov = ResolvePovArg(arg, cur_frame);
+        if (pov < 1)
+            pov = ViewerPovSlot(viewer_slot);
+        if (pov < 1) {
+            ClientReply(ent, "[svdemo] no POV player to export\n");
+            return true;
+        }
+        std::string reply, serve_path;
+        if (GenerateExport(viewer_slot, pov, reply, serve_path)) {
+            const std::string dl = "download " + serve_path + "\n";
+            Buddy_StuffText(ent, dl.c_str());
+        }
+        ClientReply(ent, "[svdemo] %s\n", reply.c_str());
+    }
+    return true;
+}
+
+// ---------------------------------------------------------------------------
 // Commands.
 // ---------------------------------------------------------------------------
 void** CmdFunctionsHead() {
@@ -989,6 +1939,8 @@ extern "C" void __cdecl svdemo_Status_f();
 extern "C" void __cdecl svdemo_Mark_f();
 extern "C" void __cdecl svdemo_Flush_f();
 extern "C" void __cdecl svdemo_Roster_f();
+extern "C" void __cdecl svdemo_Demomap_f();
+extern "C" void __cdecl svdemo_DemomapStop_f();
 
 void ServerDemo_OnGameDllLoaded(void* gameExport) {
     g_gameExport = gameExport;
@@ -1023,6 +1975,41 @@ void ServerDemo_OnGameDllLoaded(void* gameExport) {
     InstallCommand("svdemo_mark", reinterpret_cast<void*>(&svdemo_Mark_f));
     InstallCommand("svdemo_flush", reinterpret_cast<void*>(&svdemo_Flush_f));
     InstallCommand("svdemo_roster", reinterpret_cast<void*>(&svdemo_Roster_f));
+    InstallCommand("svdemo_demomap", reinterpret_cast<void*>(&svdemo_Demomap_f));
+    InstallCommand("svdemo_demomap_stop", reinterpret_cast<void*>(&svdemo_DemomapStop_f));
+#ifdef SOF_FEATURE_RELIABLE_DEFER
+    RelDef_SetTransmitObserver(&PacketTransmitObserver);
+#endif
+#ifdef SOF_FEATURE_CLSV_PIPE
+    DlUnlock_SetAllowPredicate(&DownloadAllowPredicate);
+#endif
+    // Resume demomap intent persisted across a map change (SPEC 5.1). The
+    // map may not be set yet at bootstrap; the Post hook retries lazily.
+    {
+        const char* want = ServerDemo_PlayingName();
+        if (want && want[0]) {
+            char path[512];
+            char base[80];
+            if (ResolveDemoPath(want, path, sizeof(path), base, sizeof(base))) {
+                FileByteSource peek;
+                svdemo::DemoIndex peek_idx;
+                std::string err;
+                if (OpenByteSource(peek, path) &&
+                    svdemo::BuildIndex(peek, peek_idx, err)) {
+                    g_play.pending_resume = true;
+                    g_play.pending_map = peek_idx.header.map_name;
+                    g_play.name = base;
+                    g_play.path = path;
+                } else {
+                    Buddy_DebugPrintf("[svdemo] clearing stale _sofbuddy_svdemo_playing "
+                                      "(%s unavailable)\n",
+                                      want);
+                    ClearPlayingCvar();
+                }
+                peek.Close();
+            }
+        }
+    }
     PrintOut(PRINT_LOG, "[svdemo] state-demo recorder ready (format v%u)\n",
              static_cast<unsigned>(svdemo::kVersion));
 }
@@ -1030,6 +2017,13 @@ void ServerDemo_OnGameDllLoaded(void* gameExport) {
 void ServerDemo_ClientEndServerFramePost(void* ent) {
     if (!ent)
         return;
+
+    SweepExports();
+    TryResumePending();
+    if (g_play.active && !g_rec.active) {
+        PlaybackPost(ent);
+        return;
+    }
 
     // Idle path: no allocation, no map string, no VirtualQuery when recording
     // is off and auto-start is not requested. This hook runs for every client
@@ -1181,9 +2175,62 @@ extern "C" void __cdecl svdemo_Roster_f() {
     Buddy_DebugPrintf("[svdemo] roster will be re-emitted on the next client frame\n");
 }
 
+extern "C" void __cdecl svdemo_Demomap_f() {
+    if (!detour_Cmd_Argc::oCmd_Argc)
+        return;
+    const int argc = SOF_EP_Cmd_Argc();
+    const char* name =
+        argc >= 2 && detour_Cmd_Argv::oCmd_Argv ? SOF_EP_Cmd_Argv(1) : nullptr;
+    if (!name || !name[0]) {
+        Buddy_DebugPrintf("[svdemo] usage: svdemo_demomap <name>\n");
+        return;
+    }
+    std::string msg;
+    StartDemomap(name, msg);
+    Buddy_DebugPrintf("[svdemo] %s\n", msg.c_str());
+}
+
+extern "C" void __cdecl svdemo_DemomapStop_f() {
+    StopDemomap();
+    Buddy_DebugPrintf("[svdemo] demomap stopped\n");
+}
+
+bool ServerDemo_HandleClientCommand(void* ent, int /*slot1*/, const char* cmd, int splitN,
+                                    const char* const* words) {
+    if (!ent)
+        return false;
+    std::vector<std::string> args;
+    if (splitN >= 1 && words && words[0]) {
+        for (int i = 0; i < splitN; ++i)
+            args.push_back(words[i] ? words[i] : "");
+    } else {
+        if (!cmd || !cmd[0])
+            return false;
+        args.push_back(cmd);
+        if (detour_Cmd_Argc::oCmd_Argc && detour_Cmd_Argv::oCmd_Argv) {
+            const int argc = SOF_EP_Cmd_Argc();
+            for (int i = 1; i < argc; ++i) {
+                const char* a = SOF_EP_Cmd_Argv(i);
+                args.push_back(a ? a : "");
+            }
+        }
+    }
+    if (args.empty() || args[0].empty())
+        return false;
+    return DemomapClientCommand(ent, args);
+}
+
 extern "C" void ServerDemo_Shutdown() {
     g_shuttingDown = true;
+#ifdef SOF_FEATURE_RELIABLE_DEFER
+    RelDef_SetTransmitObserver(nullptr);
+#endif
+#ifdef SOF_FEATURE_CLSV_PIPE
+    DlUnlock_SetAllowPredicate(nullptr);
+#endif
     StopRecording(svdemo::kEndShutdown);
+    UnloadDemo();
+    g_play.pending_resume = false;
     g_gameExport = nullptr;
     g_gameModule = nullptr;
     g_edicts = nullptr;
