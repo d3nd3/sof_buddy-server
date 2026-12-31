@@ -184,8 +184,8 @@ at the next `clsv_send`/auto-start):
 |---|---|---|
 | `_sofbuddy_clsv` | 1 | master switch (frozen jobs resume when re-enabled) |
 | `_sofbuddy_clsv_lanes` | 4 | data lanes `_sp_cl_sv_0..N-1` (1..90) |
-| `_sofbuddy_clsv_per_tick` | 2 | sends per server frame per client (1..12, see above) |
-| `_sofbuddy_clsv_interval` | 1 | frames between batches (≥ 1) |
+| `_sofbuddy_clsv_per_tick` | 2 | sends per server tick (10 Hz) per client (1..12, see above) |
+| `_sofbuddy_clsv_interval` | 1 | server ticks between batches (≥ 1) |
 | `_sofbuddy_clsv_chunk` | 200 | max %-escaped payload bytes (32..240) |
 | `_sofbuddy_clsv_auto` | 1 | auto-start on spawn |
 | `_sofbuddy_clsv_ack_wait_ms` | 10000 | linger after DONE awaiting `pipeack` |
@@ -202,13 +202,14 @@ commands (repoint-safe across map rotates, same pattern as `stufftext`)
 and swaps the `game_export_t` `ClientCommand` slot (ge+0x34, same pattern
 as `minigames`) for ack snooping with call-through; it also starts the
 `dl_unlock` chain on the engine `download` slot when `_sofbuddy_pipe_dl`
-is set (verified spsv bypass, fail-closed, per-frame self-heal) and keeps
+is set (verified spsv bypass, fail-closed, per-tick self-heal) and keeps
 `sofplus/addons/pipe.func` registered in `CS_GHOULFILES` via the engine's
 own `SV_GhoulFileIndex` (pointer-only call, no detour) so connecting
-clients request it on their own. An `SV_Frame` Post
-hook (already in `detours.yaml`, no new detours) drives spawn-edge
-detection (via `svs.clients` states, same layout as `stufftext_reconnect`),
-paced batches and linger/disconnect handling. At most one job per slot;
+clients request it on their own. The `SV_Frame` Post hook (already in
+`detours.yaml`, no new detours) is gated to real game ticks (`sv.framenum`
+advance, 10 Hz) and drives spawn-edge detection (via `svs.clients` states,
+same layout as `stufftext_reconnect`), paced batches and linger/disconnect
+handling. At most one job per slot;
 a slot that leaves the game mid-job is cancelled so a recycled slot never
 inherits a stale stream. Detach (`Clsv_Shutdown`) restores the export
 slot, drops jobs silently and hands the engine back its cvar strings.

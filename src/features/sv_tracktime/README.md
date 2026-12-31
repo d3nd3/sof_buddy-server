@@ -112,11 +112,13 @@ Arrival times come from `QueryPerformanceCounter`, not `GetTickCount`: the
 latter advances in ~15.6 ms steps, the same order as the frame gap being
 measured. Gaps are kept in microseconds.
 
-Per sample the feature does a slot-pointer lookup, two `VirtualQuery`
-validations (client state, userinfo) and a 48-byte userinfo hash — that hash is
-what notices a reconnect or a different player in the same slot and starts a
-fresh measurement instead of averaging two sessions together (a mid-game name
-change restarts it too).
+The `SV_ClientThink` sample hook only resolves the slot pointer and records
+one arrival. Slot validation and the 48-byte userinfo identity hash run once
+per real game tick (`SV_Frame` Post gated by `sv.framenum`, not every host
+loop), using the engine client's userinfo at `client_t+0x04` (verified in
+`SV_UserinfoChanged`). That hash notices a reconnect or a different player in
+the same slot and starts a fresh measurement instead of averaging two sessions
+together (a mid-game name change restarts it too).
 
 Tests: `tools/tests/sv_tracktime/run.sh` (host-side, drives the tracker maths
 in `sv_tracktime_logic.h` with synthetic arrivals).

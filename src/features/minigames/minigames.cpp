@@ -40,6 +40,7 @@ extern void ttt_EnsureRegistered();
 #include "generated_detours.h"
 #include "generated_engine_pointers.h"
 #include "log.h"
+#include "tick_gate.h"
 
 #include <cstdint>
 #include <cstdio>
@@ -2214,6 +2215,7 @@ void mg_OnGameDllLoaded(void* gameExport) {
     if (g_edictSize <= 0)
         g_edictSize = static_cast<int>(kEdictStrideDefault);
     InstallClientCommandHook(gameExport);
+    MgEnsureClientCommandOuter();
     menu_EnsureRegistered();
     lag_EnsureRegistered();
     ttt_EnsureRegistered();
@@ -2393,6 +2395,8 @@ void mg_CL_SendClientMessagesPre() {
 
 void mg_SvFramePost(int msec) {
     (void)msec;
+    if (!ServerTickGate_Ticked())
+        return;
     SyncScoreMap();
     g_scoreMapFresh = false;
     MgEnsureClientCommandOuter();

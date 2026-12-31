@@ -18,7 +18,7 @@
 // block stays whole.
 //
 // spsv installs at its DllMain, i.e. before any game GetGameAPI, so the
-// normal case is install-once over my_download. A per-frame slot check
+// normal case is install-once over my_download. A per-tick slot check
 // (cheap pointer read) re-installs if anything ever re-patches under us,
 // and uninstalls cleanly when `_sofbuddy_pipe_dl` is turned off.
 

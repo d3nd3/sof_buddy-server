@@ -355,7 +355,7 @@ struct ClsvJob {
     ClsvPhase phase = CLSV_IDLE;
     unsigned gen = 0;
     std::size_t pos = 0;                 // next unsent index into plan
-    unsigned long long lastTick = 0;     // SV_Frame counter of last batch
+    unsigned long long lastTick = 0;     // game-tick counter of last batch
     bool firstBatch = true;
     std::uint32_t doneMs = 0;            // GetTickCount when DONE went out
     bool acked = false;

@@ -6,11 +6,13 @@
 
 #include "buddy_import.h"
 #include "log.h"
+#include "tick_gate.h"
 #include "../minigames_api.h"
 
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <windows.h>
 
 namespace {
 
@@ -22,7 +24,7 @@ bool g_active = false;
 bool g_dirty = false;
 bool g_registered = false;
 bool g_resultPending = false;
-int g_endMsLeft = 0;
+DWORD g_endAtMs = 0;
 int g_resultSlotX = 0;
 int g_resultSlotO = 0;
 char g_resultLine[96] = {};
@@ -41,7 +43,7 @@ void ResetState() {
     g_active = false;
     g_dirty = false;
     g_resultPending = false;
-    g_endMsLeft = 0;
+    g_endAtMs = 0;
     g_resultSlotX = 0;
     g_resultSlotO = 0;
     g_resultLine[0] = '\0';
@@ -67,7 +69,7 @@ void ScheduleResult(const char* statusOverride) {
         return;
     g_active = false;
     g_resultPending = true;
-    g_endMsLeft = kEndDisplayMs;
+    g_endAtMs = GetTickCount() + static_cast<DWORD>(kEndDisplayMs);
     g_resultSlotX = g_game.slotX;
     g_resultSlotO = g_game.slotO;
     g_resultLine[0] = '\0';
@@ -295,10 +297,11 @@ void ttt_OnGameDllLoaded(void* gameExport) {
 }
 
 void ttt_SvFramePost(int msec) {
-    if (!Ttt_Enabled() || !MgRunningSession(kTttGameId) || !g_resultPending)
+    (void)msec;
+    if (!ServerTickGate_Ticked() || !g_resultPending ||
+        !Ttt_Enabled() || !MgRunningSession(kTttGameId))
         return;
-    g_endMsLeft -= msec;
-    if (g_endMsLeft <= 0)
+    if (static_cast<long>(GetTickCount() - g_endAtMs) >= 0)
         CompleteResult();
 }
 

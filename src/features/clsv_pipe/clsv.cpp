@@ -31,6 +31,7 @@
 #include "generated_engine_pointers.h"
 #include "generated_registrations.h"
 #include "log.h"
+#include "tick_gate.h"
 
 #include <cstdint>
 #include <cstdio>
@@ -756,11 +757,14 @@ extern "C" void __cdecl clsv_Status_f() {
 
 }  // namespace
 
-// SV_Frame Post: the whole pipeline ticks here. Near-zero cost when idle
-// (one client-table scan, no sends without an active job). The download
-// unlock ticks independently of the clsv master switch (own master cvar).
+// SV_Frame Post, gated to real game ticks (10 Hz): the whole pipeline ticks
+// here. Near-zero cost when idle (one client-table scan, no sends without an
+// active job). The download unlock ticks independently of the clsv master
+// switch (own master cvar).
 void clsv_SvFramePost(int msec) {
     (void)msec;
+    if (!ServerTickGate_Ticked())
+        return;
     ++g_tick;
     DlUnlock_Tick();
     if (!Clsv_IsEnabled())

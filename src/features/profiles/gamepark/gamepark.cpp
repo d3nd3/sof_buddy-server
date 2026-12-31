@@ -27,6 +27,7 @@
 #include "generated_detours.h"
 #include "generated_engine_pointers.h"
 #include "log.h"
+#include "tick_gate.h"
 
 #include <cstdio>
 #include <cstring>
@@ -555,7 +556,7 @@ void gamepark_OnGameDllLoaded(void* gameExport) {
 
 void gamepark_SvFramePost(int msec) {
     (void)msec;
-    if (!Gamepark_IsEnabled() || !g_pending.active)
+    if (!ServerTickGate_Ticked() || !Gamepark_IsEnabled() || !g_pending.active)
         return;
     char cur[64] = {};
     CurrentMap(cur, sizeof(cur));

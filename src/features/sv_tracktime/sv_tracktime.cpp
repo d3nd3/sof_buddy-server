@@ -20,7 +20,8 @@
 // Offsets (all verified, same values minigames/stufftext already use):
 //   svs.clients ......... SoF.exe+0x396EEC, client_t stride 0xD2AC
 //   client_t.state ...... client+0x00 (cs_spawned == 3)
-//   client_t.userinfo ... client+0xCC
+//   client_t.userinfo ... client+0x04 (engine client_t, verified in
+//                         SV_UserinfoChanged @0x2005F7D0: lea ebx,[esi+4])
 //   usercmd_t.msec ...... cmd+0 (q_shared.h)
 
 #include "cvar.h"
@@ -29,6 +30,7 @@
 #include "buddy_import.h"
 #include "generated_engine_pointers.h"
 #include "log.h"
+#include "tick_gate.h"
 
 #include <cstdarg>
 #include <cstdint>
@@ -42,7 +44,7 @@ namespace {
 constexpr unsigned kRvaSvsClients = 0x396EEC;
 constexpr unsigned kClientStride = 0xD2AC;
 constexpr unsigned kClientStateOfs = 0x00;
-constexpr unsigned kClientUserinfoOfs = 0xCC;
+constexpr unsigned kClientUserinfoOfs = 0x04;
 constexpr int kCsSpawned = 3;
 
 // Bytes of userinfo hashed to notice that a slot changed hands. "name" sits at
@@ -280,7 +282,7 @@ void svtrack_ClientThinkPre(void*& client, void*& cmd) {
 
 void svtrack_SvFramePost(int msec) {
     (void)msec;
-    if (!SvTracktime_Enabled())
+    if (!ServerTickGate_Ticked() || !SvTracktime_Enabled())
         return;
     RefreshIdentities();
     Publish(false);

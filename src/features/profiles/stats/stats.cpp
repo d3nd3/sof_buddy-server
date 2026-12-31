@@ -33,6 +33,7 @@
 #include "generated_detours.h"
 #include "generated_engine_pointers.h"
 #include "log.h"
+#include "tick_gate.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -944,7 +945,7 @@ void stats_OnGameDllLoaded(void* gameExport) {
 
 void stats_SvFramePost(int msec) {
     (void)msec;
-    if (!Stats_IsEnabled() || !g_pending.active)
+    if (!ServerTickGate_Ticked() || !Stats_IsEnabled() || !g_pending.active)
         return;
     // Stale map (admin forced a map change mid-pending): drop, don't record.
     char cur[64] = {};

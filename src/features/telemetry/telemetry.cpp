@@ -13,6 +13,7 @@
 #include "generated_detours.h"
 #include "generated_engine_pointers.h"
 #include "log.h"
+#include "tick_gate.h"
 
 #include "../profiles/profiles_logic.h"
 
@@ -2193,7 +2194,7 @@ void PollSlotCounters() {
 }
 
 void SvFramePostImpl(int) {
-    if (!g_initialized)
+    if (!ServerTickGate_Ticked() || !g_initialized)
         return;
     EnsureSession();
     if (!g_sessionStarted)

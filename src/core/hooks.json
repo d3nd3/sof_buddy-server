@@ -1,1 +1,8 @@
-[]
+[
+  {
+    "function": "SV_Frame",
+    "callback": "ServerTickGate_SvFramePost",
+    "phase": "Post",
+    "priority": 100
+  }
+]

@@ -62,6 +62,7 @@ file(GLOB_RECURSE HOOK_JSON_FILES CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/src/features/*/callbacks/*.json"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/features/*/*/hooks/*.json"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/features/*/*/callbacks/*.json"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/core/*.json"
 )
 
 add_custom_command(
@@ -145,6 +146,7 @@ set(SHIM_SOURCES
     src/detours.cpp
     src/buddy_import.cpp
     src/shared_hook_manager.cpp
+    src/tick_gate.cpp
     third_party/DetourXS/ADE32.cpp
     third_party/DetourXS/detourxs.cpp
 )
