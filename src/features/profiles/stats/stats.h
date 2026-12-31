@@ -22,6 +22,7 @@ void stats_EnsureRegistered();
 /// Per-frame maintenance: closes the stats page when the slot loses its
 /// admin profile (mirrors cmds/cvars pages). Called from MaintainLayoutClient.
 void stats_MaintainForSlot(int slot1);
+void stats_ResetSlot(int slot1);
 
 /// ClientCommand filter. Runs BEFORE sofplus (outer spsv detour runs first,
 /// so our check wins). Returns true when the word was consumed (blocked or

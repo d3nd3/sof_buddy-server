@@ -1034,3 +1034,13 @@ void lag_MaintainForSlot(int slot1) {
     UpdateLagCache(slot1);
 }
 
+
+void lag_ResetSlot(int slot1) {
+    if (slot1 < 1 || slot1 > kMgMaxSlots)
+        return;
+    g_armed[slot1] = false;
+    g_viewSelection[slot1] = 0;
+    g_viewRank[slot1] = 0;
+    g_viewLive[slot1] = false;
+    g_viewDebug[slot1] = false;
+}

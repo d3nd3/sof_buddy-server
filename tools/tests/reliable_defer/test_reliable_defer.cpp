@@ -410,6 +410,22 @@ int main() {
         CHECK(!RelDef_IsOpaquePacket(ric, 5));
         CHECK(!RelDef_EndsAtMessageBoundary(opaque, 4));
         CHECK(RelDef_EndsAtMessageBoundary(layout, 3));
+
+        // An opaque packet is queued as its own whole blob and the next print
+        // header starts a fresh mail-message stream. The string write then
+        // sees a normal incomplete print header, not the opaque prefix.
+        const std::uint8_t printHeader[] = {0x0B, 2};
+        const std::uint8_t printFull[] = {0x0B, 2, 'o', 'k', 0};
+        RelDefPolicy queuePolicy;
+        queuePolicy.onePerTick = false;
+        const RelDefLimits queueLim = RelDef_ComputeLimits(1400, queuePolicy);
+        CHECK(RelDef_Classify(0, 4, 0, 0, 0, queueLim, queuePolicy, kCsSpawned) ==
+              RELDEF_WRITE_NOW);
+        CHECK(RelDef_Classify(0, 4, 0, 1, 64, queueLim, queuePolicy, kCsSpawned) ==
+              RELDEF_QUEUE);  // queued behind older mail, never staged
+        CHECK(RelDef_StringContinues(printHeader, 2));
+        CHECK(RelDef_LastCompleteEnd(printFull, 5) == 5);
+        CHECK(!RelDef_StringContinues(printFull, 5));
     }
 
     // Overflow split matches production CaptureAppend: peel only a complete

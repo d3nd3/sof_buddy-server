@@ -806,15 +806,14 @@ void HandleMessageWrite(void* sb, const void* data, int len, WriteNow&& writeNow
                                          static_cast<int>(g.capture.size()));
         if (stagedBoundary && captureBoundary) {
             const RelDefAction act = ClassifySlot(slot, len);
-            if (act == RELDEF_WRITE_NOW && !captureForSlot) {
-                writeNow();
-                return;
-            }
-            if (act == RELDEF_WRITE_NOW || act == RELDEF_QUEUE) {
-                // Existing complete bytes are older than this opaque write.
-                // Keep them in front of it without sending either through the
-                // message cutter. Separate blobs also avoid exceeding the
-                // engine message size when staging is already large.
+            if (act != RELDEF_DROP) {
+                // Opaque frame/effect packets cannot be split by the message
+                // cutter, and leaving one in the mailbox would make a later
+                // MSG_WriteString look like an orphan (LastCompleteEnd stops
+                // at the opaque opcode and never sees the new print header).
+                // Keep every accepted opaque write as its own raw queue blob,
+                // ahead of/behind older complete bytes in FIFO order. The send
+                // tick drips the queue back onto the mailbox exactly as stock.
                 int pushed = 0;
                 bool queued = true;
                 if (captureForSlot)

@@ -57,7 +57,7 @@ the network staging cap.
 | `SV_BroadcastCommand` | `0x200619a0` | `0x400` | same |
 | `SV_ClientPrint` / `SV_ClientLocPrint` | `0x200617f0` / `0x20061860` | `0x400` | same |
 | `Cmd_MacroExpandString` | `0x20018d60` | stock bug on `#`/`$` expand | safe reimplementation |
-| `Cbuf_Execute` drain | via `cmdtext_parking` | `0x400` per line | line cap 1023 chars |
+| `Cbuf_Execute` drain | via `cmdtext_parking` | `0x400` per line | line cap 1023 chars; newline always ends a line like stock (only unquoted `;` splits within a line), so an unclosed quote cannot swallow following commands |
 | `Cbuf_ExecuteText(EXEC_NOW)` | via `cmdtext_parking` | stock copies whole queue | safe reimplementation |
 | `Cmd_ExecuteString` | Pre hook | — | truncate raw line ≥ 1023 chars |
 | `COM_Parse` token cap | `0x200554da` + `0x200554eb` | `com_token` 256 B @ `0x20390B10` | `cmp edx, 0x100` → `0xFF` |

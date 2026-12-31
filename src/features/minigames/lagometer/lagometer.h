@@ -3,6 +3,7 @@
 void lag_EnsureRegistered();
 void lag_PrimeClock();
 void lag_MaintainForSlot(int slot1);
+void lag_ResetSlot(int slot1);
 
 void lag_ReadPacketsPre();
 void lag_ReadPacketsPost();

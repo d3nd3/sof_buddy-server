@@ -185,6 +185,135 @@ bool QueueHasLevelChange() {
     return n > 0 && data && TextHasLevelChange(reinterpret_cast<const char*>(data), n);
 }
 
+bool SpanLowerEq(const char* s, int n, const char* word) {
+    int wl = 0;
+    while (word[wl])
+        ++wl;
+    if (n != wl)
+        return false;
+    for (int i = 0; i < n; ++i) {
+        char c = s[i];
+        if (c >= 'A' && c <= 'Z')
+            c = static_cast<char>(c - 'A' + 'a');
+        if (c != word[i])
+            return false;
+    }
+    return true;
+}
+
+bool IsLatchCvarSpan(const char* s, int n) {
+    return SpanLowerEq(s, n, "maxclients") || SpanLowerEq(s, n, "deathmatch") ||
+           SpanLowerEq(s, n, "maxentities") || SpanLowerEq(s, n, "skill") ||
+           SpanLowerEq(s, n, "cheats");
+}
+
+// Next console token inside one Cbuf command segment. Returns false at end.
+// Double quotes group whitespace (the same syntax IsMapToken accepts).
+bool NextCommandToken(const char* s, int n, int& pos, int& start, int& len) {
+    while (pos < n && (s[pos] == ' ' || s[pos] == '\t' || s[pos] == '\r'))
+        ++pos;
+    if (pos >= n)
+        return false;
+    if (s[pos] == '"') {
+        ++pos;
+        start = pos;
+        while (pos < n && s[pos] != '"' && s[pos] != '\n')
+            ++pos;
+        len = pos - start;
+        if (pos < n && s[pos] == '"')
+            ++pos;
+        return true;
+    }
+    start = pos;
+    while (pos < n && s[pos] != ' ' && s[pos] != '\t' && s[pos] != '\r' &&
+           s[pos] != '\n')
+        ++pos;
+    len = pos - start;
+    return true;
+}
+
+// Scan Cbuf commands in order, splitting on newline / unquoted ';' exactly
+// like Cbuf_Execute. Marks `hazard` once a CVAR_LATCH assignment (direct
+// `maxclients 16`, `set maxclients 16`, ...) is followed by map/gamemap.
+struct LatchMapScan {
+    bool sawLatch = false;
+    bool hazard = false;
+
+    void Command(const char* s, int n) {
+        if (!s || n <= 0)
+            return;
+        int p = 0;
+        int ts = 0, tl = 0;
+        if (!NextCommandToken(s, n, p, ts, tl))
+            return;
+        // Console/cfg comments: not a command.
+        if ((tl >= 2 && s[ts] == '/' && s[ts + 1] == '/') || (tl > 0 && s[ts] == '#'))
+            return;
+        const char* t1 = s + ts;
+        if (SpanLowerEq(t1, tl, "map") || SpanLowerEq(t1, tl, "gamemap")) {
+            if (sawLatch)
+                hazard = true;
+            return;
+        }
+        if (IsLatchCvarSpan(t1, tl)) {
+            int s2 = 0, l2 = 0;
+            if (NextCommandToken(s, n, p, s2, l2))
+                sawLatch = true;  // a value token is present (not bare print)
+            return;
+        }
+        if (SpanLowerEq(t1, tl, "set") || SpanLowerEq(t1, tl, "seta") ||
+            SpanLowerEq(t1, tl, "setu")) {
+            int s2 = 0, l2 = 0;
+            if (!NextCommandToken(s, n, p, s2, l2))
+                return;
+            if (!IsLatchCvarSpan(s + s2, l2))
+                return;
+            int s3 = 0, l3 = 0;
+            if (NextCommandToken(s, n, p, s3, l3))
+                sawLatch = true;
+        }
+    }
+
+    void Text(const char* s, int n) {
+        if (!s || n <= 0)
+            return;
+        int start = 0;
+        bool quoted = false;
+        for (int i = 0; i <= n; ++i) {
+            const char c = (i < n) ? s[i] : '\n';
+            if (i == n || c == '\n' || (c == ';' && !quoted)) {
+                Command(s + start, i - start);
+                start = i + 1;
+                quoted = false;
+                continue;
+            }
+            if (c == '"')
+                quoted = !quoted;
+        }
+    }
+};
+
+// True when queued text contains a CVAR_LATCH assignment before a later
+// map/gamemap command. `set`/`seta`/`setu` and direct cvar writes are
+// recognized; same-value assignments are treated conservatively as latches
+// (a no-op map falls back to the normal path after the tail call).
+bool TextLatchesBeforeMap(const char* s, int n) {
+    LatchMapScan scan;
+    scan.Text(s, n);
+    return scan.hazard;
+}
+
+bool QueueLatchesBeforeMap() {
+    LatchMapScan scan;
+    if (g.park && g.parkLen > 0)
+        scan.Text(g.park, g.parkLen);
+    const int n = CmdTextBytes();
+    unsigned char* data = CmdTextData();
+    if (n > 0 && data)
+        scan.Text(reinterpret_cast<const char*>(data), n);
+    return scan.hazard;
+}
+
 bool MapRestartPending() {
     return g.mapRestartProbe && g.mapRestartProbe();
 }
@@ -588,10 +717,16 @@ extern "C" int cmdpark_CbufExecuteBody(detour_Cbuf_Execute::tCbuf_Execute origin
     // is off: the Cbuf_Execute override is the carrier for that detour, and
     // leaving a shim frame on the stack across the unload is the hazard.
     // Flush any older park first so it is not lost with this image.
-    if (!g.inCbuf && levelChange && MapRestartPending()) {
+    // The probe only sees an already-latched cvar. A queued command that sets
+    // a CVAR_LATCH ahead of map/gamemap (e.g. two lines from a cfg/rcon batch)
+    // has not run yet, so ask the queue scanner as well. Either way the
+    // engine drain must be reached through the naked tail jump: SV_InitGame
+    // unloads this DLL synchronously while the drain runs.
+    if (!g.inCbuf && levelChange && (MapRestartPending() || QueueLatchesBeforeMap())) {
         if (g.ready && g.parkLen > 0 && !FlushParkBeforeCmdText())
             PrintOut(PRINT_BAD, "[cmdpark] park did not fit before restart map\n");
-        DisableCmdExecuteHook();
+        if (MapRestartPending())
+            DisableCmdExecuteHook();
         return 1;
     }
     if (!g.ready) {
@@ -799,7 +934,8 @@ void cmdpark_SvFramePost(int msec) {
             // RunDrain is called directly here, outside the Cbuf override.
             // Leave a pending restart for the next hooked Cbuf entry so its
             // tail path can get the engine completely out of this DLL.
-            if (!(QueueHasLevelChange() && MapRestartPending())) {
+            if (!(QueueHasLevelChange() &&
+                  (MapRestartPending() || QueueLatchesBeforeMap()))) {
                 auto exec = detour_Cbuf_Execute::oCbuf_Execute;
                 if (exec)
                     RunDrain(exec);

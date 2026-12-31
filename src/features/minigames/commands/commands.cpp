@@ -428,3 +428,15 @@ void cmds_MaintainForSlot(int slot1) {
         return;
     Paint(slot1, false);
 }
+
+void cmds_ResetSlot(int slot1) {
+    if (slot1 < 1 || slot1 > kMgMaxSlots)
+        return;
+    g_armed[slot1] = false;
+    g_category[slot1] = -1;
+    g_page[slot1] = 0;
+    g_pageSelection[slot1] = 0;
+    g_playerArmed[slot1] = false;
+    g_playerPage[slot1] = 0;
+    g_playerPageSelection[slot1] = 0;
+}

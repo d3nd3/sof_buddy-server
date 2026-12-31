@@ -129,6 +129,11 @@ Constraints (dedicated MP, `maxclients > 1`):
 
 - Reliable mailbox (`netchan.message`) = **1384 B**; only **one** reliable
   parcel in flight per client (`reliable_length`), ACKed per round trip.
+- Every batch is additionally capped by the target client's live mailbox
+  (`netchan.message.maxsize - cursize - 64 B reserve`), counting one
+  `svc_stufftext` opcode + NUL per send (`ClsvBatchFit`). A full mailbox sends
+  nothing that tick and retries after the next send/ack instead of setting the
+  overflow flag and dropping the player.
 - One DATA send ≈ `set _sp_cl_sv_NN "` + `sset <name> ` + ~200 B payload +
   `"` ≈ **230 B** on the wire (`svc_stufftext` + string + NUL).
 - 1384 / 230 ≈ **6 sends per packet**. That is the natural full packet.

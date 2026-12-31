@@ -130,7 +130,10 @@ The producer installs four native hooks when the feature is enabled:
 `CWorldWeapons::attack` receives an `attacks_e` value (`ATK_SHOTGUN`,
 `ATK_ROCKET`, ...), which is mapped to the same weapon keys as
 `player_weapon_stats`. `t_damage` receives a MOD value, which is mapped with
-`WeaponIndexForMod`.
+`WeaponIndexForMod` after masking the `MOD_FRIENDLY_FIRE` flag. The same MOD
+is remembered on the victim slot for a same-frame `player_die` Post, so
+per-weapon frag/death counters (which also run when accuracy is off) do not
+mistake `player_die`'s damage argument for a weapon.
 
 Rules:
 

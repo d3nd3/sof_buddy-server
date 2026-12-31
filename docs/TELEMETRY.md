@@ -77,10 +77,12 @@ per-tick/per-shot firehose:
 - Sum and average in the backend. Per-kill detail remains optional; a flag
   capture stays event-level because it is the only evidence for the deciding
   CTF cap.
-- Per-weapon frags/deaths are aggregated in RAM from `player_die` MOD values
-  and emitted once per occupancy as `player_weapon_stats`. The MOD grouping is
-  the same one SoFPlus uses for `.stats`/`.statsall`; teamkills stay in the
-  teamkill bucket and are not counted as weapon frags.
+- Per-weapon frags/deaths are aggregated in RAM from the real MOD captured
+  by `t_damage` Pre and resolved at `player_die` Post, then emitted once per
+  occupancy as `player_weapon_stats`. The MOD grouping is the same one SoFPlus
+  uses for `.stats`/`.statsall`; teamkills stay in the teamkill bucket and are
+  not counted as weapon frags. (`player_die`'s own `int` argument is damage,
+  not MOD; `MOD_FRIENDLY_FIRE` is masked before mapping.)
 - Every native player event carries `guid`, `ip`, `ping`, team, and the current
   cumulative counters. The labelling heuristics need these at the occupancy
   boundary, not a reconstructed log.
@@ -141,7 +143,7 @@ for chat, team change, damage, or weapon fire.
 | `team_change` | `ClientUserinfoChanged` / `PutClientInServer`; `gclient->resp.team`, userinfo | `_sp_sv_on_client_userinfo_change`, `_sp_sv_info_client_team` | **Native.** SoFPlus has no dedicated event. |
 | `player_match_stats` | Map-end snapshot of `gclient` fields | `sp_sv_info_client <slot>` | **Native reads.** Cross-check with SoFPlus only if a field is hard to read. |
 | `player_weapon_accuracy_stats` | `CWorldWeapons::attack` Pre + `t_damage` Pre + human body damage Pre/Post + spread-zone Post; aggregate in RAM | none | **Native.** Optional bit `32`; includes exact `GZ_*` zones for traced/projectile hits, spread-estimated zones for shotgun-style hits, and headshot kills, one event per occupancy, no raw shot/damage stream. |
-| `player_death` | `player_die` Post; victim/killer, MOD, teamkill/suicide flags | `_sp_sv_on_client_die`, `die\...` log, `sp_sv_info_client_mod` | **Native.** Implemented as one per-death event (optional bit `1`). Separate `player_kill`/`player_suicide`/`player_teamkill` events are not emitted. |
+| `player_death` | `player_die` Post; victim/killer, MOD (matched from `t_damage` Pre), teamkill/suicide flags | `_sp_sv_on_client_die`, `die\...` log, `sp_sv_info_client_mod` | **Native.** Implemented as one per-death event (optional bit `1`). Separate `player_kill`/`player_suicide`/`player_teamkill` events are not emitted. |
 | `flag_capture` | `ctf_base_touch` override; `ent->ctf_flags`, teams | `_sp_sv_on_ctf_flag_capture`, `flag\...` log, `_sp_sv_info_flag_*` | **Native.** This is also the reliable source for the final cap. Recover/drop are not emitted yet. |
 | `chat`, `chat_team` | `ClientCommand` (`say`, `say_team`) | none | **Not implemented.** Planned native observer. |
 | `admin_command`, `map_vote` | `ClientCommand` / console command path | SoFPlus vote commands | **Not implemented.** Planned native observer. |
@@ -194,7 +196,9 @@ the Post subscriber silently stops running.
 - Bounded `std::deque` of complete lines between the game thread and one
   writer thread. Queue full = drop the event and increment a dropped counter;
   the tick is never blocked. Errors and drops are reported once on shutdown.
-- Flush and join the writer on `ShutdownGame` / DLL unload.
+- Flush and join the writer on `ShutdownGame` / `game_export_t::Shutdown`
+  outside the loader lock; the DllMain detach fallback waits on a worker
+  completion event signaled before thread exit.
 - `session_uuid` once per DLL/game lifetime.
 - `match_uuid` once per `SpawnEntities`; only attached to events emitted while
   the match is active, so a late disconnect cannot join the next map.
@@ -221,8 +225,8 @@ the Post subscriber silently stops running.
 1. **Lean lifecycle:** implemented in the experimental feature.
 2. **CTF:** implemented for captures, including the deciding cap. Recover/drop
    events are not emitted yet.
-3. **Combat:** implemented for `player_die` (death/suicide/teamkill) and
-   per-weapon frag/death totals.
+3. **Combat:** implemented for `player_die` (death/suicide/teamkill, MOD
+   captured from matching `t_damage` Pre) and per-weapon frag/death totals.
 4. **Accuracy:** implemented as an optional aggregate (bit `32`) from the
    `attack` and `t_damage` hooks.
 5. **Chat/admin:** not implemented.

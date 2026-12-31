@@ -373,8 +373,9 @@ inline std::string IntCvarPackDecimal(const std::string& guid, int team) {
     return std::to_string(IntCvarPack(guid, team));
 }
 
-// Short login number: decimal 23-bit fold of the guid (no team bit). Fewer
-// characters to store/type than the 24-digit guid; accepted by .login.
+// Legacy short login number: decimal 23-bit fold of the guid (no team bit).
+// Kept accepted for backwards compatibility with codes already handed out;
+// new login codes use LoginCodeDecimal below.
 inline std::string GuidFoldDecimal(const std::string& guid) {
     if (!GuidValid(guid))
         return "";
@@ -421,6 +422,116 @@ inline bool LookupGuidByFold(const std::map<std::string, std::string>& roster,
     *guidOut = found;
     return true;
 }
+
+// New login credential: 12 decimal digits (~39.8 bits) derived from the full
+// guid with a domain-separated FNV-1a + splitmix finalizer, independent of
+// the 23-bit team_red_blue carrier fold. It never has a leading zero and is
+// disjoint from legacy <=7-digit login numbers, so dispatch is unambiguous.
+inline std::string LoginCodeDecimal(const std::string& guid) {
+    if (!GuidValid(guid))
+        return "";
+    std::uint64_t h = 1469598103934665603ULL;
+    auto mix = [&h](unsigned char b) {
+        h ^= b;
+        h *= 1099511628211ULL;
+    };
+    static const char kDomain[] = "sof-login-v1:";
+    for (const char* p = kDomain; *p; ++p)
+        mix(static_cast<unsigned char>(*p));
+    for (char c : guid)
+        mix(static_cast<unsigned char>(c));
+    h ^= h >> 30;
+    h *= 0xbf58476d1ce4e5b9ULL;
+    h ^= h >> 27;
+    h *= 0x94d049bb133111ebULL;
+    h ^= h >> 31;
+    const std::uint64_t code = 100000000000ULL + (h % 900000000000ULL);
+    return std::to_string(code);
+}
+
+inline bool IsLoginCode(const std::string& s) {
+    if (s.size() != 12 || s[0] < '1' || s[0] > '9')
+        return false;
+    for (char c : s)
+        if (c < '0' || c > '9')
+            return false;
+    return true;
+}
+
+inline bool LookupGuidByLoginCode(const std::map<std::string, std::string>& roster,
+                                  const std::string& code, std::string* guidOut) {
+    if (!IsLoginCode(code))
+        return false;
+    std::string found;
+    int count = 0;
+    for (const auto& kv : roster) {
+        if (!GuidValid(kv.first))
+            continue;
+        if (LoginCodeDecimal(kv.first) == code) {
+            found = kv.first;
+            if (++count > 1)
+                return false;
+        }
+    }
+    if (count != 1 || !guidOut)
+        return false;
+    *guidOut = found;
+    return true;
+}
+
+// Resolve either a new 12-digit login code or a legacy <=7-digit number.
+inline bool LookupGuidByLogin(const std::map<std::string, std::string>& roster,
+                              const std::string& arg, std::string* guidOut) {
+    if (IsLoginCode(arg))
+        return LookupGuidByLoginCode(roster, arg, guidOut);
+    if (IsLoginNumber(arg))
+        return LookupGuidByFold(roster, arg, guidOut);
+    return false;
+}
+
+// Per-slot .login attempt throttle: at most 5 failures per 60 s, then a 60 s
+// lockout. All clock arithmetic is wrap-safe for GetTickCount().
+constexpr int kLoginMaxFailures = 5;
+constexpr std::uint32_t kLoginFailureWindowMs = 60u * 1000u;
+constexpr std::uint32_t kLoginLockoutMs = 60u * 1000u;
+
+struct LoginThrottle {
+    int failures = 0;
+    bool locked = false;
+    std::uint32_t windowStartMs = 0;
+    std::uint32_t lockedUntilMs = 0;
+
+    bool IsLocked(std::uint32_t nowMs) const {
+        return locked && static_cast<std::int32_t>(lockedUntilMs - nowMs) > 0;
+    }
+    std::uint32_t RetryAfterMs(std::uint32_t nowMs) const {
+        return IsLocked(nowMs) ? static_cast<std::uint32_t>(lockedUntilMs - nowMs) : 0u;
+    }
+    void NoteFailure(std::uint32_t nowMs) {
+        if (locked && !IsLocked(nowMs))
+            locked = false;
+        if (IsLocked(nowMs))
+            return;
+        if (failures == 0 ||
+            static_cast<std::uint32_t>(nowMs - windowStartMs) >= kLoginFailureWindowMs) {
+            windowStartMs = nowMs;
+            failures = 0;
+        }
+        ++failures;
+        if (failures >= kLoginMaxFailures) {
+            locked = true;
+            lockedUntilMs = nowMs + kLoginLockoutMs;
+            failures = 0;
+            windowStartMs = nowMs;
+        }
+    }
+    void NoteSuccess() {
+        failures = 0;
+        locked = false;
+        windowStartMs = 0;
+        lockedUntilMs = 0;
+    }
+};
 
 // Split a packed CVAR_INT value into the 23-bit guid fold and the team bit.
 inline bool IntCvarSplit(const std::string& value, std::uint32_t* foldOut, int* teamOut) {
@@ -969,6 +1080,7 @@ struct SlotState {
     bool offered = false;        // setup-required notice sent once
     bool begun = false;          // ClientBegin ran (fully connected)
     bool welcomePending = false; // signed in while connecting: welcome on Begin
+    LoginThrottle loginThrottle; // per-slot .login failure pacing
 };
 
 }  // namespace profiles

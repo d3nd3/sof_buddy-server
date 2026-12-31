@@ -16,6 +16,11 @@ tricky pieces:
    With minigames open, **score** switches to the stock scoreboard and
    **+use + score** closes it. Death/intermission force the vanilla
    scoreboard; minigame input and entry are disabled during intermission.
+   Leaving spawned (disconnect/slot reuse), entering spawned, and map change
+   run a full per-slot teardown: previous display game `onSessionEnd`, owner,
+   nav stack, view/layout bits, latched input and every submodule's per-slot
+   state are cleared, so the next player in that slot cannot inherit an open
+   minigame or menu page.
 
 ## Writing a new game (chess, ...)
 

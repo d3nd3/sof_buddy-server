@@ -121,7 +121,9 @@ registered mail), or only exist while joining. The hooks watch one mailbox
 (`client->netchan.message`) and ignore every other buffer, so snapshot copies
 pass by exactly as stock sends them. If a reliable multicast path writes one
 as a complete `SZ_Write`, it is preserved as an opaque whole blob rather than
-cut by the reliable parser.
+cut by the reliable parser; accepted opaque writes are queued as their own raw
+blobs (never left in the mailbox ahead of later text), so a following print
+header cannot sit behind an opaque opcode.
 
 | # | Packet | What it is |
 |---|--------|------------|
@@ -143,8 +145,8 @@ session).
 
 One honest footnote: the hooks decide by *mailbox*, not by *packet type*.
 If a mod routes one of the snapshot packets through the reliable mailbox,
-it gets FIFO treatment; a complete opaque `SZ_Write` is kept whole instead of
-being scanned. `svc_spawnbaseline` writes most of its
+it gets FIFO treatment; a complete opaque `SZ_Write` is kept whole, queued as
+its own raw blob and replayed later without being scanned. `svc_spawnbaseline` writes most of its
 bytes through a back door (`SZ_GetSpace` / delta writers) the hooks cannot
 intercept, and it only happens during join, which is passed through anyway.
 `svc_ghoulreliable` uses that same back door for its body, so its opcode is
@@ -212,8 +214,9 @@ The checkpoint, in order (first match wins):
   finished yet. An orphan string (`MSG_WriteString` while staging already
   ends on a complete message, and the capture is empty) is dropped instead
   of being appended after the layout. Opaque frame/effect packets received
-  as one `SZ_Write` are queued as raw whole blobs; the cutter never guesses
-  their body length.
+  as one `SZ_Write` are always queued as separate raw whole blobs (even when
+  the mailbox has room), so a later string sees a clean message boundary; the
+  cutter never guesses their body length.
 
 **Delivery day** is the send tick, per player, after that frame's game
 writes have already landed:

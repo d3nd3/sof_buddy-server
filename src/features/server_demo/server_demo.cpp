@@ -128,6 +128,7 @@ char* g_edicts = nullptr;
 int g_edictStride = 0;
 void* g_cvMaxClients = nullptr;
 bool g_shuttingDown = false;
+bool g_detachShutdown = false;
 std::string g_userdir;
 std::string g_gamedir;
 std::string g_serverName;
@@ -169,6 +170,7 @@ struct DemoWriterState {
     bool lockInit = false;
     HANDLE event = nullptr;
     HANDLE thread = nullptr;
+    HANDLE finished = nullptr;  // signaled after final close, before thread exit
     std::deque<std::vector<std::uint8_t>> queue;
     bool stopping = false;
     bool busy = false;
@@ -214,6 +216,11 @@ DWORD WINAPI DemoWriterThreadProc(LPVOID) {
         }
         g_rec.file = nullptr;
     }
+    // Signal completion before returning. On a DLL_PROCESS_DETACH path the
+    // thread's exit notification needs the loader lock, which DllMain holds;
+    // waiting on this event still completes because it is set here first.
+    if (g_writer.finished)
+        SetEvent(g_writer.finished);
     return 0;
 }
 
@@ -223,11 +230,20 @@ bool WriterStart() {
     InitializeCriticalSection(&g_writer.lock);
     g_writer.lockInit = true;
     g_writer.event = CreateEventA(nullptr, FALSE, FALSE, nullptr);
+    g_writer.finished = CreateEventA(nullptr, FALSE, FALSE, nullptr);
     g_writer.queue.clear();
     g_writer.stopping = false;
     g_writer.busy = false;
     InterlockedExchange(&g_writer.error, 0);
-    if (!g_writer.event) {
+    if (!g_writer.event || !g_writer.finished) {
+        if (g_writer.event) {
+            CloseHandle(g_writer.event);
+            g_writer.event = nullptr;
+        }
+        if (g_writer.finished) {
+            CloseHandle(g_writer.finished);
+            g_writer.finished = nullptr;
+        }
         DeleteCriticalSection(&g_writer.lock);
         g_writer.lockInit = false;
         return false;
@@ -236,6 +252,8 @@ bool WriterStart() {
     if (!g_writer.thread) {
         CloseHandle(g_writer.event);
         g_writer.event = nullptr;
+        CloseHandle(g_writer.finished);
+        g_writer.finished = nullptr;
         DeleteCriticalSection(&g_writer.lock);
         g_writer.lockInit = false;
         return false;
@@ -274,7 +292,10 @@ bool WriterWaitIdle() {
 
 // Queue all pending bytes, wait for the worker to drain and close the file.
 // Only runs at stop/map-change/shutdown, never on the per-tick capture path.
-bool WriterFinish() {
+// `waitForExit=false` is the DllMain fallback: it waits for the worker's
+// finished event (signaled before the thread exits and needs the loader
+// lock) rather than the thread handle, avoiding a loader-lock deadlock.
+bool WriterFinish(bool waitForExit = true) {
     if (!g_writer.thread) {
         if (g_rec.file) {
             std::fclose(g_rec.file);
@@ -286,21 +307,38 @@ bool WriterFinish() {
     g_writer.stopping = true;
     LeaveCriticalSection(&g_writer.lock);
     SetEvent(g_writer.event);
-    WaitForSingleObject(g_writer.thread, INFINITE);
+    bool done = true;
+    if (waitForExit) {
+        WaitForSingleObject(g_writer.thread, INFINITE);
+    } else {
+        const DWORD wait = g_writer.finished
+                               ? WaitForSingleObject(g_writer.finished, 5000)
+                               : WAIT_FAILED;
+        if (wait != WAIT_OBJECT_0) {
+            InterlockedExchange(&g_writer.error, 1);
+            done = false;
+        }
+    }
     const bool ok = InterlockedCompareExchange(&g_writer.error, 0, 0) == 0;
-    CloseHandle(g_writer.thread);
-    g_writer.thread = nullptr;
-    if (g_writer.event) {
-        CloseHandle(g_writer.event);
-        g_writer.event = nullptr;
+    if (done || waitForExit) {
+        CloseHandle(g_writer.thread);
+        g_writer.thread = nullptr;
+        if (g_writer.event) {
+            CloseHandle(g_writer.event);
+            g_writer.event = nullptr;
+        }
+        if (g_writer.finished) {
+            CloseHandle(g_writer.finished);
+            g_writer.finished = nullptr;
+        }
+        if (g_writer.lockInit) {
+            DeleteCriticalSection(&g_writer.lock);
+            g_writer.lockInit = false;
+        }
+        g_writer.queue.clear();
+        g_writer.stopping = false;
+        g_writer.busy = false;
     }
-    if (g_writer.lockInit) {
-        DeleteCriticalSection(&g_writer.lock);
-        g_writer.lockInit = false;
-    }
-    g_writer.queue.clear();
-    g_writer.stopping = false;
-    g_writer.busy = false;
     return ok;
 }
 
@@ -381,6 +419,8 @@ struct PlaybackState {
     std::string name;            // sanitized base name (no extension)
     std::string path;            // disk path
     std::string pending_map;     // expected map while pending_resume
+    std::string pending_from_map;  // map that asked for the switch
+    bool pending_from_explicit = false;
     std::uint32_t last_tick_frame = 0;
     bool tick_init = false;
     int group_cache_idx = -1;
@@ -973,7 +1013,7 @@ void StopRecording(std::uint8_t reason) {
             g_rec.buffer.insert(g_rec.buffer.end(), tail.begin(), tail.end());
         }
         FlushBuffer();
-        if (!WriterFinish())
+        if (!WriterFinish(!g_detachShutdown))
             g_rec.ioError = true;
         g_rec.file = nullptr;
     }
@@ -1116,7 +1156,13 @@ std::uint32_t HashRoster(const std::string& name, const std::string& userinfo,
 
 void MaybeWriteRoster(void* client, int slot, std::uint32_t frame, std::uint32_t timeMs) {
     const std::string name = FixedString(static_cast<char*>(client) + kClientNetnameOfs, 16);
-    const std::string userinfo = FixedString(static_cast<char*>(client) + kClientUserinfoOfs, 512);
+    const std::string rawUserinfo =
+        FixedString(static_cast<char*>(client) + kClientUserinfoOfs, 512);
+    // A .sbd is a publishable replay input: strip the profile carrier and
+    // password-like keys before hashing/storing so credentials never land on
+    // disk in a roster chunk. Hash the redacted form so later carrier changes
+    // do not emit chunks carrying the secret.
+    const std::string userinfo = svdemo::RedactUserinfo(rawUserinfo);
     const std::uint8_t spectator = ClientIsSpectator(client)
                                        ? svdemo::kClientFlagSpectator
                                        : svdemo::kClientFlagNone;
@@ -1250,6 +1296,10 @@ void UnloadDemo() {
     g_play.tick_init = false;
     g_play.name.clear();
     g_play.path.clear();
+    g_play.pending_resume = false;
+    g_play.pending_map.clear();
+    g_play.pending_from_map.clear();
+    g_play.pending_from_explicit = false;
 }
 
 void LogConfigstringCheck() {
@@ -1519,6 +1569,8 @@ bool StartDemomap(const char* requested, std::string& msg) {
                       "\"\nmap " + demo_map + "\n");
         g_play.pending_resume = true;
         g_play.pending_map = demo_map;
+        g_play.pending_from_map = LevelMapName();
+        g_play.pending_from_explicit = true;
         msg = "switching to map " + demo_map + " for demo " + base;
         return true;
     }
@@ -1536,8 +1588,21 @@ void StopDemomap() {
     UnloadDemo();
     g_play.pending_resume = false;
     g_play.pending_map.clear();
+    g_play.pending_from_map.clear();
+    g_play.pending_from_explicit = false;
     ClearPlayingCvar();
     std::memset(g_pov_slot1, 0, sizeof(g_pov_slot1));
+}
+
+void ClearStalePending(const char* why) {
+    Buddy_DebugPrintf("[svdemo] demomap pending cleared (%s): %s (wanted %s)\n",
+                      why ? why : "stale", g_play.name.c_str(),
+                      g_play.pending_map.c_str());
+    g_play.pending_resume = false;
+    g_play.pending_map.clear();
+    g_play.pending_from_map.clear();
+    g_play.pending_from_explicit = false;
+    ClearPlayingCvar();
 }
 
 // Lazy resume after a map change (also covers cvar intent restored at boot).
@@ -1545,15 +1610,34 @@ void TryResumePending() {
     if (!g_play.pending_resume || g_play.active || g_rec.active)
         return;
     const std::string map = LevelMapName();
-    if (map.empty() || !MapNameEquals(map, g_play.pending_map))
+    if (map.empty())
         return;
+    if (!MapNameEquals(map, g_play.pending_map)) {
+        // The queued map command may not have executed yet: keep waiting on
+        // the map that requested the switch. Any other loaded map means the
+        // switch failed or was superseded; drop the stale intent (and the
+        // resume cvar) instead of firing on an unrelated future visit.
+        if (g_play.pending_from_explicit &&
+            (g_play.pending_from_map.empty() ||
+             MapNameEquals(map, g_play.pending_from_map)))
+            return;
+        ClearStalePending("map changed");
+        return;
+    }
+    // Copy first: LoadDemoValidated calls UnloadDemo, which clears g_play.path
+    // and g_play.name before opening the file.
+    const std::string path = g_play.path;
+    const std::string name = g_play.name;
     std::string err;
-    if (LoadDemoValidated(g_play.path.c_str(), g_play.name.c_str(), err)) {
+    if (LoadDemoValidated(path.c_str(), name.c_str(), err)) {
         Buddy_DebugPrintf("[svdemo] demomap resumed: %s\n", g_play.name.c_str());
     } else {
         Buddy_DebugPrintf("[svdemo] demomap resume failed (%s): %s\n",
-                          g_play.name.c_str(), err.c_str());
+                          name.c_str(), err.c_str());
         g_play.pending_resume = false;
+        g_play.pending_map.clear();
+        g_play.pending_from_map.clear();
+        g_play.pending_from_explicit = false;
         ClearPlayingCvar();
     }
 }
@@ -2105,6 +2189,7 @@ void ServerDemo_OnGameDllLoaded(void* gameExport) {
     g_edictStride = 0;
     g_cvMaxClients = nullptr;
     g_shuttingDown = false;
+    g_detachShutdown = false;
     g_userdir.clear();
     g_gamedir.clear();
     g_serverName.clear();
@@ -2177,6 +2262,13 @@ void ServerDemo_ClientEndServerFramePost(void* ent) {
     SweepExports();
     TryResumePending();
     if (g_play.active && !g_rec.active) {
+        const std::string liveMap = LevelMapName();
+        if (!liveMap.empty() && !MapNameEquals(liveMap, g_play.idx.header.map_name)) {
+            Buddy_DebugPrintf("[svdemo] demomap stopped: live map %s != demo map %s\n",
+                              liveMap.c_str(), g_play.idx.header.map_name.c_str());
+            StopDemomap();
+            return;
+        }
         PlaybackPost(ent);
         return;
     }
@@ -2378,8 +2470,12 @@ bool ServerDemo_HandleClientCommand(void* ent, int /*slot1*/, const char* cmd, i
     return DemomapClientCommand(ent, args);
 }
 
-extern "C" void ServerDemo_Shutdown() {
+namespace {
+void ShutdownImpl(bool detach) {
+    if (g_shuttingDown)
+        return;
     g_shuttingDown = true;
+    g_detachShutdown = detach;
 #ifdef SOF_FEATURE_RELIABLE_DEFER
     RelDef_SetTransmitObserver(nullptr);
 #endif
@@ -2389,9 +2485,25 @@ extern "C" void ServerDemo_Shutdown() {
     StopRecording(svdemo::kEndShutdown);
     UnloadDemo();
     g_play.pending_resume = false;
+    g_play.pending_map.clear();
+    g_play.pending_from_map.clear();
+    g_play.pending_from_explicit = false;
     g_gameExport = nullptr;
     g_gameModule = nullptr;
     g_edicts = nullptr;
     g_edictStride = 0;
     g_cvMaxClients = nullptr;
+    g_detachShutdown = false;
+}
+}  // namespace
+
+extern "C" void ServerDemo_Shutdown() {
+    ShutdownImpl(false);
+}
+
+// DllMain fallback: if the engine did not call game_export_t::Shutdown first,
+// flush without waiting for the worker thread exit (which needs the loader
+// lock held by DllMain).
+extern "C" void ServerDemo_ShutdownDetach() {
+    ShutdownImpl(true);
 }

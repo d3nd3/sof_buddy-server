@@ -142,6 +142,61 @@ int main() {
         CHECK(job.plan.empty());
     }
 
+    // Mailbox fit: batch is capped by per_tick AND the client netchan.message
+    // room (opcode + string + NUL per send). A full mailbox sends nothing.
+    {
+        clsv::ClsvConfig cfg;
+        cfg.lanes = 4;
+        cfg.perTick = 12;
+        cfg.intervalFrames = 10;
+        clsv::ClsvJob job;
+        job.phase = clsv::CLSV_SENDING;
+        job.gen = 11;
+        job.firstBatch = true;
+        for (int i = 0; i < 12; ++i) {
+            clsv::ClsvSend snd;
+            snd.cvar = i % 4;
+            snd.text = "sset chunk_" + std::to_string(i) + " " + std::string(200, 'a');
+            job.plan.push_back(snd);
+        }
+        CHECK(clsv::ClsvBatchCount(job, cfg, 50u) == 12u);
+        int total = 0;
+        for (const auto& snd : job.plan) {
+            const std::string w = clsv::FormatWire(snd);
+            CHECK(clsv::ClsvWirePacketBytes(w) == static_cast<int>(w.size()) + 2);
+            total += clsv::ClsvWirePacketBytes(w);
+        }
+        CHECK(total > 1384);
+        const int limit = 1384 - clsv::kMailboxReserve;
+        int expect = 0, used = 0;
+        for (const auto& snd : job.plan) {
+            const int b = clsv::ClsvWirePacketBytes(clsv::FormatWire(snd));
+            if (used + b > limit) break;
+            used += b;
+            ++expect;
+        }
+        CHECK(expect > 0 && expect < static_cast<int>(job.plan.size()));
+        CHECK(clsv::ClsvBatchFit(job, cfg, 50u, 0, 1384, clsv::kMailboxReserve) ==
+              static_cast<std::size_t>(expect));
+        CHECK(clsv::ClsvBatchFit(job, cfg, 50u, 0, 1384, 0) >=
+              static_cast<std::size_t>(expect));
+        CHECK(clsv::ClsvBatchFit(job, cfg, 50u, limit - 10, 1384,
+                                 clsv::kMailboxReserve) == 0u);
+        CHECK(clsv::ClsvBatchFit(job, cfg, 50u, 0, 0, clsv::kMailboxReserve) == 0u);
+        CHECK(clsv::ClsvBatchFit(job, cfg, 50u, -1, 1384,
+                                 clsv::kMailboxReserve) == 0u);
+        CHECK(clsv::ClsvBatchFit(job, cfg, 50u, 0, 1384, 1384) == 0u);
+        // One send fits exactly when the mailbox has just its bytes left.
+        const int one = clsv::ClsvWirePacketBytes(clsv::FormatWire(job.plan[0]));
+        CHECK(clsv::ClsvBatchFit(job, cfg, 50u, limit - one, 1384,
+                                 clsv::kMailboxReserve) == 1u);
+        // Interval not elapsed still yields zero regardless of space.
+        job.firstBatch = false;
+        job.lastTick = 50u;
+        CHECK(clsv::ClsvBatchFit(job, cfg, 51u, 0, 1384,
+                                 clsv::kMailboxReserve) == 0u);
+    }
+
     // Sanitize clamps: lanes 1..90, perTick 1..12, chunk 32..240.
     {
         clsv::ClsvConfig c;

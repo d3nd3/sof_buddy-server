@@ -300,6 +300,58 @@ struct ClientFrame {
     EntityState es = {};
 };
 
+// Userinfo keys that must never reach a published .sbd roster chunk.
+// team_red_blue carries the profile identity credential; password-like keys
+// are client secrets. Keys fold ASCII case-insensitively.
+inline bool IsSensitiveUserinfoKey(const std::string& key) {
+    std::string k;
+    k.reserve(key.size());
+    for (char c : key) {
+        if (c >= 'A' && c <= 'Z')
+            c = static_cast<char>(c - 'A' + 'a');
+        k.push_back(c);
+    }
+    if (k == "team_red_blue" || k == "password" || k == "passwd" ||
+        k == "pwd" || k == "pass")
+        return true;
+    return k.find("password") != std::string::npos ||
+           k.find("passwd") != std::string::npos;
+}
+
+// Rewrite a backslash-delimited userinfo string, replacing every sensitive
+// value with "[redacted]" while preserving all other keys/values, order and
+// malformed stray bytes. Used before hashing and storing ROSTER chunks.
+inline std::string RedactUserinfo(const std::string& raw) {
+    std::string out;
+    out.reserve(raw.size());
+    std::size_t pos = 0;
+    while (pos < raw.size()) {
+        if (raw[pos] != '\\') {
+            out.push_back(raw[pos++]);
+            continue;
+        }
+        const std::size_t ks = pos + 1;
+        const std::size_t ke = raw.find('\\', ks);
+        if (ke == std::string::npos) {
+            out.append(raw, pos, std::string::npos);
+            break;
+        }
+        const std::string key = raw.substr(ks, ke - ks);
+        const std::size_t vs = ke + 1;
+        const std::size_t ve = raw.find('\\', vs);
+        const std::size_t vend = (ve == std::string::npos) ? raw.size() : ve;
+        out.push_back('\\');
+        out.append(key);
+        out.push_back('\\');
+        if (IsSensitiveUserinfoKey(key))
+            out.append("[redacted]");
+        else
+            out.append(raw, vs, vend - vs);
+        pos = vend;
+    }
+    return out;
+}
+
 struct RosterEntry {
     std::uint32_t frame = 0;
     std::uint32_t time_ms = 0;

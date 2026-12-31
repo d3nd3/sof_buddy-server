@@ -36,6 +36,17 @@ identity (team menu collapse). When restoring, the carrier is synced to
 the live server team, so a stale or collapsed value never overrides where
 the player actually is.
 
+The **login code** is separate from that carrier fold. `profile_signin` /
+welcome print a 12-digit decimal code (~40 bits) derived from the full
+guid with a domain-separated hash; it is not the 23-bit `team_red_blue`
+pack and cannot be reconstructed from the carrier alone. Legacy 7-digit
+login numbers (the 23-bit guid fold) remain accepted by `.login` and
+`profile_*` commands so already-distributed codes keep working. Codes are
+resolved by scanning the roster; a collision/ambiguous code is rejected
+rather than guessed. `.login` is throttled per slot: five failed attempts
+within 60 seconds trigger a 60-second lockout (success clears the count;
+the millisecond arithmetic is wrap-safe).
+
 ### Guid lengths: 24-digit canonical, 62-digit deprecated
 
 New identities are always 24 digits (`profile_register` mints them, and
@@ -117,7 +128,10 @@ Storage rules:
   load as privilege `2`; explicit `0` and `1` values are preserved.
 - **Written** synchronously on every `profile_register`, `profile_import`,
   `profile_del`, and `profile_save` — after a successful command the file
-  always matches memory.
+  always matches memory. Writes go to a same-directory `.tmp` file, are
+  flushed/closed, then atomically replace the registry with
+  `MoveFileExA(..., MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)`; a
+  full disk or short write leaves the previous file intact.
 - **Read** when the game DLL loads and on `profile_load`. Hand-edit freely,
   then run `profile_load` (or restart) to pick it up; unknown or malformed
   lines are ignored on load, so a stray edit can't corrupt the in-memory
@@ -155,15 +169,21 @@ when the client echoes the restored carrier. With
 | `guest` | no roster identity is available |
 
 Wrong slots are reported as `pushed`, `manual`, or `pending`. Disconnect
-clears the slot binding; map changes re-bind from the client carrier.
+clears the slot binding; map changes re-bind from the client carrier. A new
+`ClientConnect` also clears any state left in that slot before the hook runs,
+covering players who leave while a map loads (the engine only calls
+`ClientDisconnect` for spawned clients). `profile_del` revokes a deleted
+guid from every connected slot (signing it out or clearing a stale slot), so
+cached admin privilege never outlives the roster entry.
 
 ## Commands (server console / rcon)
 
 Use the commands below from the server console or rcon. Any argument taking
-a guid also takes the short login number (or a nickname where shown); all
-output shows the short number. The full guid stays the internal identity
-(registry key, fold source, import) — the number is a convenience layer,
-and a number shared by several profiles needs the full guid.
+a guid also takes the 12-digit login code, a legacy short login number, or a
+nickname where shown; output shows the short login code. The full guid stays
+the internal identity (registry key, translation source, import) — codes are
+a convenience/credential layer, and a code shared by several profiles needs
+the full guid.
 
 | Command | Args | What it does |
 |---|---|---|
@@ -172,7 +192,7 @@ and a number shared by several profiles needs the full guid.
 | `profile_set_privilege` | `<guid/number/nickname> <0\|1\|2>` | set server/map/user privilege |
 | `profile_del` | `<guid/number/nickname>` | delete a roster entry |
 | `profile_signin` | `<slot> [<guid/number/nickname>]` | bind or push a roster entry |
-| `.login` | `<login number or guid>` (player console) | sign yourself in (needs the minigames client-command hook) |
+| `.login` | `<login code or guid>` (player console) | sign yourself in (needs the minigames client-command hook) |
 | `.logout` | — (player console) | sign yourself out |
 | `profile_signout` | `<slot\|guid\|number\|nickname>` \| `all` | unbind a slot, or everyone |
 | `profile_query` | — | audit and repair bindings |
@@ -183,13 +203,16 @@ such as after restoring a lost registry. Otherwise use `profile_register`.
 Importing a 62-digit guid works but prints a deprecation notice — prefer a
 fresh 24-digit guid from `profile_register`.
 
-`profile_signin` tells the signed-in player their login number in their own
-console and asks them to write it down. The number is the decimal guid fold
-without the team bit (up to 8 digits instead of 24). With it they can sign
-themselves in later with `.login <number>` from their own console (no admin
-needed) — the word is consumed privately and never reaches chat, since the
-number is the credential. `.login` also accepts the full guid; a number
-shared by several profiles needs the full guid to disambiguate.
+`profile_signin` tells the signed-in player their 12-digit login code in
+their own console and asks them to write it down. The code is derived from
+the full guid independently of the 23-bit `team_red_blue` carrier fold and
+is much stronger than the legacy 7-digit number (which `.login` still
+accepts for compatibility). With it they can sign themselves in later with
+`.login <code>` from their own console (no admin needed) — the word is
+consumed privately and never reaches chat, since the code is the credential.
+`.login` also accepts the full guid; a code shared by several profiles needs
+the full guid to disambiguate. Repeated failures from one slot are throttled
+(5 failures / 60 s, then locked 60 s).
 
 ## Cvars
 
@@ -210,8 +233,8 @@ shared by several profiles needs the full guid to disambiguate.
 
 ## Wiring (native)
 
-- Hooks `ClientBegin` + `ClientUserinfoChanged` (+ `ClientConnect` /
-  `ClientDisconnect` bookkeeping) via `game_export_t` slots
+- Hooks `ClientBegin` + `ClientUserinfoChanged` (+ `ClientConnect` clears
+  stale slot state; `ClientDisconnect` bookkeeping) via `game_export_t` slots
   `ge+0x24/0x28/0x2c/0x30` — same swap technique as minigames/clsv for
   `ClientCommand`, but on slots no other feature touches.
 - Reads `team_red_blue` with `Info_ValueForKey` straight from the hook's

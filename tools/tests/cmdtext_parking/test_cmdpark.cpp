@@ -964,6 +964,123 @@ void Test_LevelChangeDetectionIsCaseInsensitive() {
 
 void CountingCmdExec(char*) { ++g_addCalls; }
 
+void Test_QueuedLatchMapTakesTailPath() {
+    // Pure scanner: command split matches Cbuf_Execute, quotes protect ';',
+    // direct cvar writes and set* forms count only when a value and a later
+    // map command exist.
+    const char* batch1 = "maxclients 16\nmap dm/foo\n";
+    const char* batch2 = "deathmatch 1; map dm/foo\n";
+    const char* batch3 = "seta maxentities 2048\ngamemap dm/foo\n";
+    const char* batch4 = "skill 3\nmap dm/foo\n";
+    const char* batch5 = "cheats 1\nmap dm/foo\n";
+    const char* afterMap = "map dm/foo\nmaxclients 16\n";
+    const char* barePrint = "maxclients\nmap dm/foo\n";
+    const char* quoted = "say \"maxclients 16\"\nmap dm/foo\n";
+    const char* chained = "map dm/foo\nmaxclients 16\nmap dm/bar\n";
+    const char* other = "set foo 1\nmap dm/foo\n";
+    const char* quotedName = "\"maxclients\" 16\nmap dm/foo\n";
+    const char* eq = "maxclients 16\nmap dm/foo\n";
+    CHECK(cmdpark::TextLatchesBeforeMap(batch1, static_cast<int>(std::strlen(batch1))),
+          "direct latch before map missed");
+    CHECK(cmdpark::TextLatchesBeforeMap(batch2, static_cast<int>(std::strlen(batch2))),
+          "semicolon latch+map missed");
+    CHECK(cmdpark::TextLatchesBeforeMap(batch3, static_cast<int>(std::strlen(batch3))),
+          "seta latch before gamemap missed");
+    CHECK(cmdpark::TextLatchesBeforeMap(batch4, static_cast<int>(std::strlen(batch4))),
+          "skill latch before map missed");
+    CHECK(cmdpark::TextLatchesBeforeMap(batch5, static_cast<int>(std::strlen(batch5))),
+          "cheats latch before map missed");
+    CHECK(!cmdpark::TextLatchesBeforeMap(afterMap, static_cast<int>(std::strlen(afterMap))),
+          "latch after the last map marked a restart");
+    CHECK(!cmdpark::TextLatchesBeforeMap(barePrint, static_cast<int>(std::strlen(barePrint))),
+          "bare cvar print marked a latch");
+    CHECK(!cmdpark::TextLatchesBeforeMap(quoted, static_cast<int>(std::strlen(quoted))),
+          "quoted latch text marked a latch");
+    CHECK(cmdpark::TextLatchesBeforeMap(chained, static_cast<int>(std::strlen(chained))),
+          "latch between two maps missed");
+    CHECK(!cmdpark::TextLatchesBeforeMap(other, static_cast<int>(std::strlen(other))),
+          "non-latch set marked a latch");
+    CHECK(cmdpark::TextLatchesBeforeMap(quotedName,
+                                        static_cast<int>(std::strlen(quotedName))),
+          "quoted latch cvar name missed");
+    const char* setNoValue = "set maxclients\nmap x\n";
+    CHECK(!cmdpark::TextLatchesBeforeMap(setNoValue,
+                                         static_cast<int>(std::strlen(setNoValue))),
+          "set without a value marked a latch");
+    (void)eq;
+
+    // Runtime: the probe says no restart yet, but the queue itself will latch
+    // before map. CbufExecuteBody must return 1 so the naked stub tail-calls
+    // the engine drain and leaves no shim frame to unwind after SV_InitGame
+    // unloads the DLL.
+    ResetCvars();
+    cmdpark::g = cmdpark::State();
+    cmdpark::FreePark();
+    fake::ClearCommands();
+    fake::SvState() = 2;
+    fake::SvsInit() = 1;
+    fake::Realtime() = 200000;
+    fake::SvTime() = static_cast<std::uint32_t>(fake::Realtime()) + 100;
+    const bool bind = cmdpark::EngineReady();
+    CHECK(bind, "fake engine globals did not bind");
+    cmdpark::SetMapRestartProbe([] { return false; });
+    int msec = 1;
+    cmdpark_QcommonFrame(msec);
+    const char queued[] = "maxclients 16\nmap dm/foo\n";
+    std::memcpy(fake::cmdBuf, queued, sizeof(queued) - 1);
+    fake::CmdCursize() = static_cast<int>(sizeof(queued) - 1);
+    g_run = Run();
+    const int rc = cmdpark_CbufExecuteBody(&FakeCbufOriginal);
+    CHECK(rc == 1, "queued latch+map did not take the tail-call path (rc %d)", rc);
+    CHECK(g_run.cmdsRun == 0, "queued latch+map drained through the shim frame");
+    CHECK(cmdpark::g.passLevelChange, "passLevelChange was not set");
+    CHECK(cmdpark::QueueLatchesBeforeMap(), "queue no longer reports latch+map");
+    CHECK(fake::CmdCursize() > 0, "tail path consumed cmd_text itself");
+
+    // Park + cmd_text are one effective FIFO: a latch line parked earlier is
+    // flushed ahead of a map line currently in cmd_text.
+    cmdpark::FreePark();
+    fake::ClearCommands();
+    cmdpark::g = cmdpark::State();
+    fake::Realtime() = 200000;
+    fake::SvTime() = static_cast<std::uint32_t>(fake::Realtime()) + 100;
+    cmdpark_QcommonFrame(msec);
+    char latchLine[] = "maxclients 16\n";
+    CHECK(cmdpark::Park(latchLine, false), "failed to stage latch line in park");
+    const char mapOnly[] = "map dm/foo\n";
+    std::memcpy(fake::cmdBuf, mapOnly, sizeof(mapOnly) - 1);
+    fake::CmdCursize() = static_cast<int>(sizeof(mapOnly) - 1);
+    CHECK(cmdpark::QueueLatchesBeforeMap(), "park latch before cmd map missed");
+    g_run = Run();
+    const int rcPark = cmdpark_CbufExecuteBody(&FakeCbufOriginal);
+    CHECK(rcPark == 1, "park+map did not take the tail-call path (rc %d)", rcPark);
+    CHECK(g_run.cmdsRun == 0, "park+map drained through the shim frame");
+
+    // Post-tick direct RunDrain must also refuse a queued latch+map so the
+    // next hooked Cbuf_Execute can tail-call it safely.
+    cmdpark::FreePark();
+    fake::ClearCommands();
+    cmdpark::g = cmdpark::State();
+    fake::Realtime() = 200000;
+    fake::SvTime() = static_cast<std::uint32_t>(fake::Realtime()) + 100;
+    cmdpark_QcommonFrame(msec);
+    std::memcpy(fake::cmdBuf, queued, sizeof(queued) - 1);
+    fake::CmdCursize() = static_cast<int>(sizeof(queued) - 1);
+    g_run = Run();
+    cmdpark::g.measuring = true;
+    cmdpark::g.svTimeAtPre = fake::SvTime();
+    fake::SvTime() += 100;
+    cmdpark_SvFramePost(msec);
+    CHECK(g_run.cmdsRun == 0, "post-tick RunDrain ran queued latch+map");
+    CHECK(fake::CmdCursize() == static_cast<int>(sizeof(queued) - 1),
+          "post-tick consumed queued latch+map");
+
+    cmdpark::SetMapRestartProbe(nullptr);
+    cmdpark::FreePark();
+    cmdpark::g = cmdpark::State();
+    fake::ClearCommands();
+}
+
 void Test_DirectMapInsideDrainLeavesShim() {
     ResetCvars();
     cmdpark::g = cmdpark::State();
@@ -1236,6 +1353,7 @@ int main() {
     Test_ExecNowDoesNotParkInserts();
     Test_DripDoesNotSplitALongLine();
     Test_LevelChangeDetectionIsCaseInsensitive();
+    Test_QueuedLatchMapTakesTailPath();
     Test_DirectMapInsideDrainLeavesShim();
     Test_LevelChangeDoesNotWaitOnPark();
     Test_StrictRunsNothingBetweenTicks();

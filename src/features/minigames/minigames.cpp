@@ -145,6 +145,7 @@ PendingInput g_pendingInput[kMgMaxSlots + 1] = {};
 bool g_useNavigation[kMgMaxSlots + 1] = {};
 bool g_menuBackHeld[kMgMaxSlots + 1] = {};
 bool g_menuBackEdge[kMgMaxSlots + 1] = {};
+bool g_slotSpawned[kMgMaxSlots + 1] = {};
 
 struct ThinkContext {
     void* client = nullptr;
@@ -2299,27 +2300,74 @@ void MaintainLayoutClient(void* ent, int slot) {
     }
 }
 
-// Map change clears the client scoreboard but not these per-slot view flags.
-void ForgetScoreView(int slot) {
+// Full per-slot teardown for disconnect, slot reuse and map change. Nothing
+// owned by the old player may survive into the next player in this slot:
+// display owner, nav stack, view bits, latched input and every submodule's
+// armed/page/selection state are cleared together, and the previous display
+// game receives onSessionEnd so its global session state cannot leak either.
+void ResetSlotState(int slot) {
     if (slot < 1 || slot > kMgMaxSlots)
         return;
+    char owner[kMgGameIdLen];
+    CopyGameId(owner, kMgGameIdLen, g_displayOwner[slot]);
+    if (owner[0])
+        FireSessionEnd(owner, slot);
+    g_displayOwner[slot][0] = '\0';
+    for (int i = 0; i < kMgNavDepth; ++i) {
+        g_navStack[slot][i].game[0] = '\0';
+        g_navStack[slot][i].selected = -1;
+    }
+    g_navDepth[slot] = 0;
+    g_page[slot] = MgView::Off;
+    g_minigameDeathView[slot] = false;
+    g_visible[slot] = false;
+    g_layoutCache[slot][0] = '\0';
+    g_layoutDirty[slot] = false;
+    g_layoutPrimed[slot] = false;
     g_pendingInput[slot] = {};
     g_useNavigation[slot] = false;
     g_menuBackHeld[slot] = false;
     g_menuBackEdge[slot] = false;
-    g_page[slot] = MgView::Off;
-    g_minigameDeathView[slot] = false;
-    g_visible[slot] = false;
-    g_layoutPrimed[slot] = false;
-    g_layoutDirty[slot] = false;
-    g_layoutCache[slot][0] = '\0';
+    g_menuInputLatch[slot] = 0;
+    g_prevCmd[slot] = {};
+    if (g_think.active && g_think.slot == slot)
+        g_think = {};
+    menu_ResetSlot(slot);
+    lag_ResetSlot(slot);
+    cvars_ResetSlot(slot);
+    cmds_ResetSlot(slot);
+    settings_ResetSlot(slot);
+    stats_ResetSlot(slot);
     void* ent = MgEdictForSlot(slot);
     void* client = ent ? ClientForEnt(ent) : nullptr;
     if (!client)
         return;
     if (Readable(static_cast<char*>(client) + kClientShowscoresOfs, sizeof(int)))
         *reinterpret_cast<int*>(static_cast<char*>(client) + kClientShowscoresOfs) = 0;
+    if (Readable(static_cast<char*>(client) + kClientShowinventoryOfs, sizeof(int)))
+        *reinterpret_cast<int*>(static_cast<char*>(client) + kClientShowinventoryOfs) = 0;
+    if (Readable(static_cast<char*>(client) + kClientShowhelpTimeOfs, sizeof(float)))
+        *reinterpret_cast<float*>(static_cast<char*>(client) + kClientShowhelpTimeOfs) = 0.0f;
     PokeLayoutBit(client, false);
+}
+
+// Compare live client-slot spawn state with the previous tick. Both edges
+// reset the slot: leaving spawned tears down the old player's open view, and
+// entering spawned guarantees a fresh player never inherits stale state even
+// if a disconnect happened between frames or maxclients changed.
+void SyncSlotSpawnState() {
+    for (int slot = 1; slot <= kMgMaxSlots; ++slot) {
+        const bool spawned = MgSlotSpawned(slot);
+        if (spawned == g_slotSpawned[slot])
+            continue;
+        g_slotSpawned[slot] = spawned;
+        ResetSlotState(slot);
+    }
+}
+
+// Map change clears the client scoreboard and every per-slot view/game state.
+void ForgetScoreView(int slot) {
+    ResetSlotState(slot);
 }
 
 char g_scoreMapCs[64] = {};
@@ -2338,6 +2386,7 @@ void SyncScoreMap() {
 }
 
 void mg_ClientEndServerFramePre(void*& ent) {
+    SyncSlotSpawnState();
     SyncScoreMap();
     if (!MgPlatformEnabled() || !ent)
         return;
@@ -2357,19 +2406,17 @@ void mg_ClientEndServerFramePre(void*& ent) {
 }
 
 void mg_ClientEndServerFramePost(void* ent) {
+    SyncSlotSpawnState();
     if (!MgPlatformEnabled() || !ent)
         return;
     const int slot = MgSlotForEdict(ent);
     if (slot < 1 || g_page[slot] == MgView::Off)
         return;
-    if (!MgSlotSpawned(slot)) {
-        if (g_page[slot] == MgView::Minigame) {
-            KeepMinigameOnDeath(ent, slot);
-            return;
-        }
-        ForgetScoreView(slot);
+    // A despawn transition was already torn down by SyncSlotSpawnState; a
+    // dead player that is still spawned keeps the stock death view handling
+    // in MaintainLayoutClient/KeepMinigameOnDeath.
+    if (!MgSlotSpawned(slot))
         return;
-    }
     MaintainLayoutClient(ent, slot);
 }
 
@@ -2395,6 +2442,7 @@ void mg_CL_SendClientMessagesPre() {
 
 void mg_SvFramePost(int msec) {
     (void)msec;
+    SyncSlotSpawnState();
     if (!ServerTickGate_Ticked())
         return;
     SyncScoreMap();
@@ -2503,6 +2551,17 @@ extern "C" void Minigames_Shutdown() {
         h = false;
     for (bool& e : g_menuBackEdge)
         e = false;
+    for (bool& s : g_slotSpawned)
+        s = false;
+    for (unsigned char& d : g_navDepth)
+        d = 0;
+    for (auto& row : g_navStack)
+        for (MgNavEntry& e : row)
+            e = {};
+    for (unsigned char& l : g_menuInputLatch)
+        l = 0;
+    for (PrevUserCmd& p : g_prevCmd)
+        p = {};
     g_scoreMapCs[0] = '\0';
     g_scoreMapFresh = false;
     for (char* row : g_displayOwner)

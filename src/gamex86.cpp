@@ -64,15 +64,52 @@ extern "C" void SvTracktime_Shutdown(void);
 #endif
 #ifdef SOF_FEATURE_SERVER_DEMO
 extern "C" void ServerDemo_Shutdown(void);
+extern "C" void ServerDemo_ShutdownDetach(void);
 #endif
 #ifdef SOF_FEATURE_TELEMETRY
 extern "C" void Telemetry_Shutdown(void);
+extern "C" void Telemetry_ShutdownDetach(void);
 extern "C" void Telemetry_OnSpawnEntities(const char* mapname);
 #endif
 
 static HMODULE g_hShim = nullptr;
 static HMODULE g_hGameDll = nullptr;
 static lpfn_GetGameAPI g_pfnGetGameAPI = nullptr;
+
+/* Wrapped game_export_t::Shutdown. The engine calls it before unloading the
+ * game DLL (outside the loader lock); finish worker-backed features here
+ * instead of only in DllMain detach, where waiting for a worker thread would
+ * deadlock on the thread-exit loader-lock notification. The stock pointer is
+ * restored before calling through so a reload never sees a stale code pointer. */
+static game_export_t* g_wrappedGameExport = nullptr;
+static void (*g_stockGameShutdown)(void) = nullptr;
+
+static void __cdecl ShimGameShutdown()
+{
+	game_export_t *ge = g_wrappedGameExport;
+	void (*stock)(void) = g_stockGameShutdown;
+	g_wrappedGameExport = nullptr;
+	g_stockGameShutdown = nullptr;
+	if (ge && ge->Shutdown == &ShimGameShutdown)
+		ge->Shutdown = stock;
+#ifdef SOF_FEATURE_SERVER_DEMO
+	ServerDemo_Shutdown();
+#endif
+#ifdef SOF_FEATURE_TELEMETRY
+	Telemetry_Shutdown();
+#endif
+	if (stock)
+		stock();
+}
+
+static void WrapGameShutdown(game_export_t *ge)
+{
+	if (!ge || !ge->Shutdown || ge->Shutdown == &ShimGameShutdown)
+		return;
+	g_wrappedGameExport = ge;
+	g_stockGameShutdown = ge->Shutdown;
+	ge->Shutdown = &ShimGameShutdown;
+}
 
 /*
  * The stock gamex86.dll exports exactly one symbol: GetGameAPI.
@@ -358,6 +395,7 @@ static game_export_t *ForwardGetGameAPI(game_import_t *import)
 			"GameDllLoaded", SharedHookPhase::Post, static_cast<void *>(ge));
 	}
 
+	WrapGameShutdown(ge);
 	return ge;
 }
 
@@ -454,6 +492,11 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID)
 		 * teardown runs after DLL_PROCESS_DETACH, so output cvars that
 		 * repoint cvar_t.string into this image have to be handed back
 		 * before the engine frees them. */
+		if (g_wrappedGameExport &&
+		    g_wrappedGameExport->Shutdown == &ShimGameShutdown)
+			g_wrappedGameExport->Shutdown = g_stockGameShutdown;
+		g_wrappedGameExport = nullptr;
+		g_stockGameShutdown = nullptr;
 		RemoveShimCommands();
 		RestoreMapInProcess();
 		GetDetourSystem().RemoveAllDetours();
@@ -489,10 +532,10 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID)
 		SvTracktime_Shutdown();
 #endif
 #ifdef SOF_FEATURE_SERVER_DEMO
-		ServerDemo_Shutdown();
+		ServerDemo_ShutdownDetach();
 #endif
 #ifdef SOF_FEATURE_TELEMETRY
-		Telemetry_Shutdown();
+		Telemetry_ShutdownDetach();
 #endif
 		g_hGameDll = nullptr;
 		g_pfnGetGameAPI = nullptr;

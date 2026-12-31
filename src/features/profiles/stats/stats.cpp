@@ -368,16 +368,29 @@ bool Stats_SaveTotals() {
     if (!path[0])
         return false;
     Buddy_FS_CreatePath(path);
-    FILE* f = std::fopen(path, "wb");
+    const std::string text = g_totals.Save();
+    char tmp[544];
+    if (std::snprintf(tmp, sizeof(tmp), "%s.tmp", path) >=
+        static_cast<int>(sizeof(tmp)))
+        return false;
+    FILE* f = std::fopen(tmp, "wb");
     if (!f) {
-        Buddy_DebugPrintf("stats: cannot open '%s' for save\n", path);
+        Buddy_DebugPrintf("stats: cannot open '%s' for save\n", tmp);
         return false;
     }
-    std::string text = g_totals.Save();
     bool ok = std::fwrite(text.data(), 1, text.size(), f) == text.size();
-    std::fclose(f);
-    if (!ok)
+    if (ok && std::fflush(f) != 0)
+        ok = false;
+    if (std::fclose(f) != 0)
+        ok = false;
+    if (ok &&
+        !MoveFileExA(tmp, path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        ok = false;
+    }
+    if (!ok) {
+        std::remove(tmp);
         Buddy_DebugPrintf("stats: save to '%s' failed\n", path);
+    }
     return ok;
 }
 
@@ -907,6 +920,12 @@ void Stats_Summary(long long* matches, long long* players) {
 }
 
 void stats_EnsureRegistered() { StatsTryRegister(); }
+
+void stats_ResetSlot(int slot1) {
+    if (slot1 < 1 || slot1 > kMgMaxSlots)
+        return;
+    g_armed[slot1] = false;
+}
 
 void stats_MaintainForSlot(int slot1) {
     if (slot1 < 1 || slot1 > kMgMaxSlots || !g_armed[slot1])

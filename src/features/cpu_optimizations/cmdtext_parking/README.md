@@ -41,6 +41,14 @@ Sleep skip whenever it is enabled and a tick is due within the spin window.
   bytes are moved ahead of the map line before the drain; direct
   `Cmd_ExecuteString(map)` and EXEC_NOW move them back into `cmd_text` so the
   engine's own defer/restore path sees them.
+- Queue text (park + `cmd_text`) is scanned syntactically for a `CVAR_LATCH`
+  assignment (`maxclients`, `deathmatch`, `maxentities`, `skill`, `cheats`,
+  direct or via `set`/`seta`/`setu`) followed by `map`/`gamemap`. Because a
+  latched cvar makes the map unload/reload this DLL synchronously, such a
+  drain returns through the naked Cbuf stub (tail jump) so no shim frame is
+  left on the stack; the `Cmd_ExecuteString` detour is removed only when the
+  live probe already reports a pending restart (the later map command also
+  tail-jumps once the latch is live).
 - After **`SV_CalcPings`** on the following frame, the last post-tick
   `Cbuf_Execute` wall ms (`_sofbuddy_cmdpark_cbuf_last`) is subtracted from
   each connected client's scoreboard ping (and edict field) so cmd_text drain

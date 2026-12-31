@@ -127,3 +127,10 @@ void settings_MaintainForSlot(int slot1) {
     if (MgRunningSession(kGameId))
         Push(slot1, false);
 }
+
+void settings_ResetSlot(int slot1) {
+    if (slot1 < 1 || slot1 > kMgMaxSlots)
+        return;
+    g_armed[slot1] = false;
+    g_selected[slot1] = 0;
+}

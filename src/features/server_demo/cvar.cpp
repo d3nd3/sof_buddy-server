@@ -79,7 +79,9 @@ void ServerDemo_InitCvars() {
         Buddy_GetEngineCvar("_sofbuddy_svdemo_packets", "0", kCvarFlagArchive, nullptr);
     g_cvDemomapLoop =
         Buddy_GetEngineCvar("_sofbuddy_svdemo_demomap_loop", "0", kCvarFlagArchive, nullptr);
-    g_cvDemomapAnyPlayer = Buddy_GetEngineCvar("_sofbuddy_svdemo_demomap_anyplayer", "1",
+    // Console-only by default: a player-triggerable map switch and shared
+    // view takeover is not safe to expose without an explicit opt-in.
+    g_cvDemomapAnyPlayer = Buddy_GetEngineCvar("_sofbuddy_svdemo_demomap_anyplayer", "0",
                                                kCvarFlagArchive, nullptr);
     g_cvExportDir =
         Buddy_GetEngineCvar("_sofbuddy_svdemo_export_dir", "sofbuddy-demos", kCvarFlagArchive,

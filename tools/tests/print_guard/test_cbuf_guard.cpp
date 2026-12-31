@@ -21,7 +21,7 @@ static int LineLen(const char* buf, int total) {
         const unsigned char c = static_cast<unsigned char>(buf[len]);
         if (c == '"')
             ++q;
-        if ((q & 1) == 0 && (c == ';' || c == '\n'))
+        if (c == '\n' || ((q & 1) == 0 && c == ';'))
             break;
         ++len;
     }
@@ -35,8 +35,18 @@ static void test_long_line_cap() {
     CHECK(LineLen(buf, 1999) == kPgClientBuf - 1, "line capped at 1023");
 }
 
+static void test_newline_ends_unclosed_quote() {
+    const char open[] = "set a \"one\nset b two\n";
+    CHECK(LineLen(open, static_cast<int>(sizeof(open)) - 1) == 10,
+          "newline ends a line with an unclosed quote");
+    const char semi[] = "set a \"one;two\"\n";
+    CHECK(LineLen(semi, static_cast<int>(sizeof(semi)) - 1) == 15,
+          "semicolon inside quotes does not end the line");
+}
+
 int main() {
     test_long_line_cap();
+    test_newline_ends_unclosed_quote();
     if (fails) {
         std::printf("%d test(s) failed\n", fails);
         return 1;

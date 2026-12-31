@@ -633,8 +633,13 @@ void menu_OpenFromNavigation(int slot1) {
     MgNavigationReset(slot1);
     g_armed[slot1] = true;
     g_selected[slot1] = 0;
+    // When the view was closed, MgShowLayout already sends the page through
+    // menu_OnMinigameTabOpened. A second reliable copy in the same tick can
+    // pass the 1384 byte client buffer, and overflow drops the player.
+    const bool wasOpen = MgMinigameTabOpen(slot1);
     MgShowLayout(slot1, kGameId, true);
-    PushScoreboard(slot1, true);
+    if (wasOpen)
+        PushScoreboard(slot1, true);
 }
 
 void menu_OpenMenuFromNavigation(int slot1, int selected) {
@@ -659,4 +664,12 @@ void menu_OpenMenuFromNavigation(int slot1, int selected) {
 void menu_CloseFromNavigation(int slot1) {
     SetArmed(slot1, false);
     SetMenuArmed(slot1, false);
+}
+
+void menu_ResetSlot(int slot1) {
+    if (slot1 < 1 || slot1 > kMgMaxSlots)
+        return;
+    g_armed[slot1] = false;
+    g_menuArmed[slot1] = false;
+    g_selected[slot1] = 0;
 }

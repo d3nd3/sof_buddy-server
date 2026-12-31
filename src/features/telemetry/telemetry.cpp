@@ -16,6 +16,9 @@
 #include "tick_gate.h"
 
 #include "../profiles/profiles_logic.h"
+#ifdef SOF_FEATURE_PROFILES
+#include "../profiles/cvar.h"
+#endif
 
 #include <cstddef>
 #include <cstdint>
@@ -92,6 +95,7 @@ const char* const kWeaponLabels[kWeaponCount] = {
 };
 
 int WeaponIndexForMod(int mod) {
+    mod &= ~0x08000000;  // MOD_FRIENDLY_FIRE flag rides on the MOD value
     switch (mod) {
         case 1:
         case 2: return 0;   // knife slash / thrown
@@ -683,6 +687,15 @@ struct SlotState {
     // player_die to classify the killing blow.
     int lastHitZone = -1;
     std::uint32_t lastHitFrame = 0;
+    // t_damage Pre runs immediately before player_die on a lethal hit and is
+    // the only place the engine gives us the real MOD. player_die's own int
+    // argument is damage (often 100000 on suicides), not the weapon/MOD.
+    bool pendingModValid = false;
+    std::uint32_t pendingModFrame = 0;
+    int pendingMod = 0;
+    void* pendingModVictim = nullptr;
+    void* pendingModInflictor = nullptr;
+    void* pendingModAttacker = nullptr;
 };
 
 SlotState g_slots[kMaxClients];
@@ -830,6 +843,7 @@ std::deque<std::string> g_queue;
 std::size_t g_queueBytes = 0;
 bool g_stopping = false;
 HANDLE g_writerThread = nullptr;
+HANDLE g_writerDone = nullptr;
 std::FILE* g_spoolFile = nullptr;
 std::string g_spoolPath;
 unsigned long long g_spoolBytes = 0;
@@ -910,6 +924,8 @@ DWORD WINAPI WriterThreadProc(LPVOID) {
             Sleep(50);
     }
     CloseSpool();
+    if (g_writerDone)
+        SetEvent(g_writerDone);
     return 0;
 }
 
@@ -921,6 +937,8 @@ void StartWriter() {
     InterlockedExchange(&g_dropped, 0);
     g_spoolIndex = 0;
     CloseSpool();
+    if (!g_writerDone)
+        g_writerDone = CreateEventA(nullptr, FALSE, FALSE, nullptr);
     g_writerThread = CreateThread(nullptr, 0, WriterThreadProc, nullptr, 0, nullptr);
     if (!g_writerThread) {
         InterlockedExchange(&g_writerError, 1);
@@ -928,20 +946,31 @@ void StartWriter() {
     }
 }
 
-void StopWriter() {
+void StopWriter(bool waitForExit = true) {
     if (!g_writerThread)
         return;
     EnterCriticalSection(&g_queueLock);
     g_stopping = true;
     LeaveCriticalSection(&g_queueLock);
 
-    const DWORD wait = WaitForSingleObject(g_writerThread, 5000);
+    DWORD wait = WAIT_FAILED;
+    if (waitForExit) {
+        wait = WaitForSingleObject(g_writerThread, 5000);
+    } else {
+        // DllMain detach path: wait for the worker's completion event (set
+        // before its thread-exit notification needs the loader lock).
+        wait = g_writerDone ? WaitForSingleObject(g_writerDone, 5000) : WAIT_FAILED;
+    }
     if (wait != WAIT_OBJECT_0)
         InterlockedExchange(&g_writerError, 1);
     CloseHandle(g_writerThread);
     g_writerThread = nullptr;
     g_stopping = false;
     CloseSpool();
+    if (g_writerDone) {
+        CloseHandle(g_writerDone);
+        g_writerDone = nullptr;
+    }
 
     EnterCriticalSection(&g_queueLock);
     g_queue.clear();
@@ -1086,6 +1115,15 @@ std::string GuidFromUserinfo(const char* userinfo) {
     return parsed.valid ? parsed.identity : std::string();
 }
 
+std::string GuidForSlot(int slot, const char* userinfo) {
+#ifdef SOF_FEATURE_PROFILES
+    char guid[64] = {};
+    if (slot >= 0 && Profiles_SlotGuid(slot, guid, sizeof(guid)) && guid[0])
+        return std::string(guid);
+#endif
+    return GuidFromUserinfo(userinfo);
+}
+
 void AddActiveTime(int slot, float now) {
     SlotState& s = g_slots[slot];
     if (!s.active)
@@ -1133,7 +1171,7 @@ bool SnapshotSlot(int slot, bool requireConnected, PlayerSnapshot* out) {
     p.slot = slot;
     p.name = FixedString(static_cast<char*>(client) + kClientNetnameOfs, 16);
     const char* userinfo = static_cast<char*>(client) + kClientUserinfoOfs;
-    p.guid = GuidFromUserinfo(userinfo);
+    p.guid = GuidForSlot(slot, userinfo);
     if (p.name.empty()) {
         const char* n = LookupUserinfo(userinfo, "name");
         p.name = (n && n[0]) ? n : "player";
@@ -1692,7 +1730,7 @@ void OnGameDllLoadedImpl(void* gameExport) {
         EnsureSession();
 }
 
-void ShutdownImpl() {
+void ShutdownImpl(bool detach = false) {
     if (!g_initialized)
         return;
 
@@ -1701,7 +1739,7 @@ void ShutdownImpl() {
     if (g_sessionStarted)
         EmitSessionEnd();
 
-    StopWriter();
+    StopWriter(!detach);
 
     const LONG dropped = InterlockedCompareExchange(&g_dropped, 0, 0);
     if (dropped > 0)
@@ -1892,10 +1930,24 @@ void ClientDisconnectPreImpl(void*& ent) {
     g_slots[slot] = SlotState();
 }
 
-void PlayerDiePostImpl(void* self, void*, void* attacker, int mod, float*) {
+void PlayerDiePostImpl(void* self, void* inflictor, void* attacker, int /*damage*/,
+                       float*) {
     const int victimSlot = EntitySlot(self);
     if (victimSlot < 0)
         return;
+    int mod = 0;  // MOD_UNKNOWN when no matching t_damage Pre was seen
+    if (victimSlot < kMaxClients) {
+        SlotState& vs = g_slots[victimSlot];
+        if (vs.pendingModValid && vs.pendingModVictim == self &&
+            vs.pendingModFrame == LevelFrame() &&
+            vs.pendingModInflictor == inflictor &&
+            vs.pendingModAttacker == attacker)
+            mod = vs.pendingMod;
+        vs.pendingModValid = false;
+        vs.pendingModVictim = nullptr;
+        vs.pendingModInflictor = nullptr;
+        vs.pendingModAttacker = nullptr;
+    }
     PlayerSnapshot victim;
     if (!SnapshotSlot(victimSlot, true, &victim))
         return;
@@ -2007,9 +2059,23 @@ void WeaponAttackPreImpl(void* thisp, int attack, void* attacker, void*,
         ++s.weaponPendingHit[weapon];
 }
 
-void DamagePreImpl(void* targ, void*, void* attacker, float*, float*, float*,
+void DamagePreImpl(void* targ, void* inflictor, void* attacker, float*, float*, float*,
                    int damage, int, int, int mod, float, float) {
-    if (!g_initialized || !EventEnabled(kEventAccuracy))
+    if (!g_initialized)
+        return;
+    if (damage > 0 && targ) {
+        int victimSlot = -1;
+        if (PlayerSlotForEdict(targ, &victimSlot)) {
+            SlotState& vs = g_slots[victimSlot];
+            vs.pendingModValid = true;
+            vs.pendingModFrame = LevelFrame();
+            vs.pendingMod = mod;
+            vs.pendingModVictim = targ;
+            vs.pendingModInflictor = inflictor;
+            vs.pendingModAttacker = attacker;
+        }
+    }
+    if (!EventEnabled(kEventAccuracy))
         return;
     if (!g_map.started || g_map.ended || damage <= 0 || !targ ||
         !attacker || targ == attacker)
@@ -2248,7 +2314,11 @@ void SvFramePostImpl(int) {
 
 // Core entry points called from gamex86.cpp (C linkage).
 extern "C" void Telemetry_Shutdown(void) {
-    ShutdownImpl();
+    ShutdownImpl(false);
+}
+
+extern "C" void Telemetry_ShutdownDetach(void) {
+    ShutdownImpl(true);
 }
 
 extern "C" void Telemetry_OnSpawnEntities(const char* mapname) {

@@ -213,6 +213,28 @@ void Test_TildeTemporariesAreNotIndexed() {
     CHECK(HashLookup_FindCvar("permanent") == permanent, "permanent lost after temporary removal");
 }
 
+void Test_TildeHeadAddressReuseSyncs() {
+    ResetLists();
+    CvarNode* permanent = MakeCvar("permanent", nullptr);
+    CvarNode* temp = MakeCvar("~tmp", permanent);
+    fake::Head(hashlookup::kRvaCvarVars) = temp;
+    CHECK(HashLookup_FindCvar("permanent") == permanent, "permanent baseline missing");
+
+    // sofplus frees the temporary and a permanent cvar is allocated at the
+    // exact same address; the raw head pointer value is unchanged. The cache
+    // must not skip Sync() just because the address matches the freed ~node.
+    const char* freshName = strdup("fresh");
+    temp->name = freshName;
+    temp->string = "";
+    temp->latched = nullptr;
+    temp->next = permanent;
+    fake::Head(hashlookup::kRvaCvarVars) = temp;
+    CHECK(HashLookup_FindCvar("fresh") == temp,
+          "permanent cvar reusing a ~head address was not indexed");
+    CHECK(HashLookup_FindCvar("permanent") == permanent,
+          "permanent anchor lost after ~head address reuse");
+}
+
 void Test_NonAsciiFallsBack() {
     ResetLists();
     CvarNode* high = MakeCvar("caf\xC4", nullptr);
@@ -250,6 +272,7 @@ int main() {
     Test_MatrixQuirkAndOrdering();
     Test_CommandsAndAliases();
     Test_TildeTemporariesAreNotIndexed();
+    Test_TildeHeadAddressReuseSyncs();
     Test_NonAsciiFallsBack();
     Test_TableGrowth();
     hashlookup::IndexReset();

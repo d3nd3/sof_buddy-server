@@ -125,8 +125,12 @@ patched, and none of them need to be.
 ### The anchor
 
 Each index remembers two pointers. `last_head` is the raw list head as of the
-last sync, and is purely the fast-path compare. `anchor` is the first node
-actually *indexed*, and is where the walk stops.
+last sync when that head is a permanent node, and is purely the fast-path
+compare. `anchor` is the first node actually *indexed*, and is where the walk
+stops. If the head is a volatile sofplus `~` temporary, `last_head` is left
+null: spsv can free such a node and a permanent cvar can later reuse its exact
+address, so trusting the pointer alone could skip a needed sync. The fast path
+still applies once a permanent node reaches the head.
 
 They are different on purpose. `anchor` must be a node nothing can free,
 unlink or reorder — see "sofplus temporaries" below, where the real head very
@@ -150,7 +154,8 @@ void* h = *head;
 if (h == last_head)
     return;              // steady state: one load, one compare, done
 // else: walk h .. anchor, indexing each eligible node;
-//       last_head = h, anchor = first node indexed on this walk
+//       last_head = h if h is not a ~ temporary, else NULL;
+//       anchor = first permanent node indexed on this walk
 ```
 
 - **Nothing changed** — one load and one compare, then straight to the hash
@@ -224,7 +229,9 @@ set. It could as easily have been a crash.
 
 **So `~`-prefixed cvars are never indexed.** They are skipped during sync and
 routed to the exact linear walk on lookup, which is cheap because sofplus keeps
-temporaries at the front of the list. Everything else — the several hundred
+temporaries at the front of the list. A `~` head is also never cached in
+`last_head`, so if spsv frees it and another cvar is allocated at the same
+address, the next lookup still syncs. Everything else — the several hundred
 permanent engine and sofplus cvars, plus all commands and aliases — is indexed
 as before, and `anchor` is pinned to the first *permanent* node so that freeing
 a head temporary can never dangle it or force a full re-index.

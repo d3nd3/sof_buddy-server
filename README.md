@@ -423,9 +423,13 @@ svdemo_flush            flush the 64 KiB buffer now
 svdemo_roster           re-emit every slot's roster entry next tick
 ```
 
-Files are written to `<userdir>/<dir>/<name>.sbd`. A client-frame is 328 bytes
-with entity state (≈26 KB/s at 8 clients, 10 Hz); the default 64 MiB cap is
-about 40 minutes at that rate. In production, `sof-db-demosync` on the
+Files are written to `<userdir>/<dir>/<name>.sbd`. Roster userinfo redacts
+`team_red_blue` and password-like keys before storage (older recordings may
+still contain credentials and must not be published), active demomap playback
+stops on a map mismatch, and player `svdemo_pick` is opt-in
+(`_sofbuddy_svdemo_demomap_anyplayer` defaults to `0`). A client-frame is 328
+bytes with entity state (≈26 KB/s at 8 clients, 10 Hz); the default 64 MiB cap
+is about 40 minutes at that rate. In production, `sof-db-demosync` on the
 collector host pulls finished files over SSH and stores them in
 `sof-db-backend` for the `/demos` viewer; no database or network I/O runs in
 the game process.
@@ -472,8 +476,9 @@ when the SoFPlus counter misses it.
 Player snapshots carry GUID, IP, ping and both current and total score. Active
 playtime excludes spectator time, and a spectate round-trip does not erase the
 score accumulated before it, so later player labelling and career averages see
-only actual play. Per-weapon frags and deaths are aggregated from `player_die`
-MODs and emitted once per occupancy, using the same grouping as SoFPlus
+only actual play. Per-weapon frags and deaths are aggregated from the real MOD
+captured on `t_damage` Pre and resolved at `player_die` Post (not the damage
+argument), then emitted once per occupancy using the same grouping as SoFPlus
 `.stats`/`.statsall`. Accuracy is aggregated from `CWorldWeapons::attack` shots
 and `t_damage` hits; the first valid enemy-player damage after a shot claims
 the hit, so shotgun pellets and splash cannot exceed 100%.

@@ -395,3 +395,15 @@ void cvars_MaintainForSlot(int slot1) {
         return;
     Paint(slot1, false);
 }
+
+void cvars_ResetSlot(int slot1) {
+    if (slot1 < 1 || slot1 > kMgMaxSlots)
+        return;
+    g_armed[slot1] = false;
+    g_group[slot1][0] = '\0';
+    g_sub[slot1] = 0;
+    g_catPage[slot1] = 0;
+    g_catSelection[slot1] = -1;
+    g_subSelection[slot1] = -1;
+    g_groupEntry[slot1] = 0;
+}

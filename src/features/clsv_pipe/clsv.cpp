@@ -59,6 +59,11 @@ constexpr unsigned kRvaSvsClients = 0x396EEC;  // client_t* svs.clients
 constexpr unsigned kClientStride = 0xD2AC;     // sizeof(client_t)
 constexpr unsigned kClientStateOfs = 0x0;
 constexpr int kCsSpawned = 3;
+// client_t.netchan.message (sizebuf_t) and its int fields, same layout as
+// reliable_defer/engine.h.
+constexpr unsigned kClientMessageOfs = 0x52B4;
+constexpr unsigned kSzMaxsizeOfs = 0x08;
+constexpr unsigned kSzCursizeOfs = 0x0C;
 
 constexpr unsigned kRvaCmdFunctions = 0x241840;  // engine cmd_function_t list
 constexpr unsigned kCmdNameOfs = 0x04;
@@ -440,7 +445,22 @@ void TickJobs() {
                 CancelJob(slot, "edict went out of use mid-job");
                 continue;
             }
-            const std::size_t n = clsv::ClsvBatchCount(job, cfg, g_tick);
+            // Bound the batch to what fits in this client's reliable
+            // mailbox (cursize + send bytes <= maxsize - reserve). A full
+            // mailbox means send nothing this tick and retry next tick; the
+            // old loop blindly stuffed up to per_tick (12) sends and could
+            // set the overflowed flag, dropping the player.
+            char* cl = static_cast<char*>(clients) +
+                       static_cast<std::size_t>(slot) * kClientStride;
+            char* msg = cl + kClientMessageOfs;
+            std::size_t n = 0;
+            if (IsSafeMemoryBlock(msg + kSzMaxsizeOfs, sizeof(int)) &&
+                IsSafeMemoryBlock(msg + kSzCursizeOfs, sizeof(int))) {
+                const int msgMax = *reinterpret_cast<const int*>(msg + kSzMaxsizeOfs);
+                const int msgCur = *reinterpret_cast<const int*>(msg + kSzCursizeOfs);
+                n = clsv::ClsvBatchFit(job, cfg, g_tick, msgCur, msgMax,
+                                       clsv::kMailboxReserve);
+            }
             bool failed = false;
             for (std::size_t k = 0; k < n; ++k) {
                 const std::string wire = clsv::FormatWire(job.plan[job.pos]);

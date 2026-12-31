@@ -16,7 +16,7 @@ Native JSONL event stream for `sof-db-backend`.
 | `player_match_stats` | Map end, one per connected slot |
 | `player_weapon_stats` | Map end or disconnect, per-weapon MOD frags/deaths |
 | `player_weapon_accuracy_stats` | Map end or disconnect, per-weapon shots/hits/damage, exact zones for traced/projectile hits, spread-estimated shotgun zones and headshot kills (optional, bit 32) |
-| `player_death` | `player_die` Post (optional, `events` bit 1) |
+| `player_death` | `player_die` Post (optional, `events` bit 1); MOD resolved from the matching `t_damage` Pre, not the `damage` argument |
 | `flag_capture` | `ctf_base_touch` succeeds (optional, bit 2) |
 | `player_sample` | Configured cadence (optional, bit 4) |
 
@@ -45,7 +45,10 @@ complete. Rotation uses `session-<uuid>-1.jsonl`, `-2`, ... when
 - One writer thread owns the file. It drains the queue, flushes, and rotates.
 - Queue full = drop the event and increment the drop counter. The tick is
   never blocked by disk or backend failure.
-- `ShutdownGame` / DLL detach flushes the queue and joins the writer.
+- `ShutdownGame` / `game_export_t::Shutdown` flushes the queue and joins the
+  writer outside the loader lock. The DllMain detach fallback waits on a
+  completion event signaled before the worker thread exits, avoiding a
+  loader-lock deadlock.
 - No database, DNS, or socket call is made by this feature.
 
 ## Cvars
@@ -76,8 +79,11 @@ Telemetry deliberately observes existing ownership instead of replacing it:
 - `PutClientInServer` is a Post callback shared with lagometer. It starts the
   per-map occupancy on the first spawn and emits spectator transitions.
 - `player_die` is a Post callback; `skinteam_quiet`'s override dispatches it.
-- `CWorldWeapons_attack` and `t_damage` are Pre callbacks used only by the
-  optional accuracy aggregate. They count in RAM and emit nothing per shot.
+- `CWorldWeapons_attack` Pre and `t_damage` Pre. `t_damage` records the real
+  MOD on the victim slot (matching victim/inflictor/attacker/frame) so
+  `player_die` Post can classify both weapon deaths and the optional accuracy
+  aggregate; `player_die`'s own `int` argument is damage, not MOD. The
+  friendly-fire flag bit is masked before weapon mapping.
 - `SV_Frame` is a Post callback alongside clamp_monitor/minigames.
 - `ctf_base_touch` is a telemetry override because no other feature owns it.
   SoFPlus replaces the spawned base's touch pointer but calls the original
@@ -112,8 +118,9 @@ Current mask summary:
 - Per-weapon MOD counters follow the SoFPlus `.stats` grouping. Victim deaths
   count for every MOD; attacker frags count only for non-teamkill kills;
   teamkills remain in the separate teamkill total.
-- Snapshots include GUID, IP and ping so the backend labelling heuristics can
-  attach a player without relying on `games.log`.
+- Snapshots include GUID (the bound profiles slot guid, falling back to the
+  parsed `team_red_blue` userinfo guid), IP and ping so the backend labelling
+  heuristics can attach a player without relying on `games.log`.
 
 ## Delivering the spool
 

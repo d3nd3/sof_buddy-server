@@ -78,6 +78,16 @@ netchan offset in client_t 0x526C):
 Readers must skip unknown chunk types (existing rule) — a v1 reader ignores
 type 6, so packet-enabled recordings stay readable by the web renderer.
 
+### 3.1.1 Roster userinfo redaction
+
+`ROSTER` chunk userinfo is redacted before hashing and storage:
+`team_red_blue` and password-like keys (`password`, `passwd`, `pwd`, `pass`,
+and keys containing `password`/`passwd`, ASCII case-insensitive) are replaced
+with `[redacted]` while preserving key order, other userinfo fields and
+malformed bytes. Recordings created before this rule can still contain the
+original userinfo: do not publish them. Packet-enabled recordings (type 6)
+contain raw server messages and need the same privacy care.
+
 ### 3.2 Demomap index (derived, never stored)
 
 At demomap load the server scans the file once and builds, in memory:
@@ -119,8 +129,14 @@ Refusals (fail closed, message on console):
   engine-owned, so the intent survives the game-DLL reload that spsv performs
   on map change; on every `GameDllLoaded`, if the cvar is set and the current
   map matches, playback resumes from frame 0. A stale cvar (file deleted,
-  map mismatch after manual map change) is logged and ignored — never a
-  pipeline stall or crash.
+  other map loaded) is logged and ignored — never a pipeline stall or crash.
+
+Manual/forced map change while playback is active: if the loaded map differs
+from the demo header's map, the server stops demomap (`StopDemomap`, clearing
+the resume cvar) instead of stamping the old recording onto the new map. For
+an explicit `svdemo_pick` map switch, the pending intent waits while the live
+map is still the originating map or has reached the target; loading any other
+map clears it and the resume cvar.
 
 ### 5.2 Playback model
 
@@ -177,8 +193,9 @@ to that player only (`Buddy_ClientPrintf`). Chat is never consumed.
 | `svdemo_download [slot\|name]` | Viewer: generate `.dm2` export (section 6) |
 
 Session commands outside demomap state are refused with a hint. `pick` by a
-player is allowed only when `_sofbuddy_svdemo_demomap_anyplayer 1`
-(default); with it 0, only the server console may pick.
+player is allowed only when `_sofbuddy_svdemo_demomap_anyplayer 1`; the
+default is `0` (console-only), so a normal match cannot be map-switched or
+view-hijacked by any connecting player. Opt in only on trusted servers.
 
 ## 6. `.dm2` export and per-player download (phases 3–4)
 
@@ -271,7 +288,7 @@ no command ever deletes or overwrites a non-export file.
 | `_sofbuddy_svdemo` | `1` | Master switch (existing) |
 | `_sofbuddy_svdemo_packets` | `0` | Also capture type-6 packet chunks |
 | `_sofbuddy_svdemo_demomap_loop` | `0` | Loop demomap playback at end |
-| `_sofbuddy_svdemo_demomap_anyplayer` | `1` | Players may `svdemo_pick` |
+| `_sofbuddy_svdemo_demomap_anyplayer` | `0` | Players may `svdemo_pick` (console-only default) |
 | `_sofbuddy_svdemo_export_dir` | `sofbuddy-demos` | Download export directory (userdir-relative) |
 | `_sofbuddy_svdemo_playing` | *(empty)* | Internal: demomap resume intent across map change |
 

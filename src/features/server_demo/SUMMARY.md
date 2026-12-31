@@ -17,4 +17,8 @@ spectator/limbo/test clients do not publish empty replays. `svdemo_demomap
 watch-party (list/pick/pause/ff/rewind/goto/speed/POV, chat untouched), and
 `svdemo_download [slot|name]` exports a stock `.dm2` of one recorded player
 from the optional packet side-channel (`_sofbuddy_svdemo_packets 1`) as a
-one-time per-player download. Design: SPEC.md in this folder.
+one-time per-player download. Roster userinfo redacts `team_red_blue` and
+password-like keys before hashing/storage; `svdemo_pick` is console-only by
+default (`_sofbuddy_svdemo_demomap_anyplayer 0`), active playback stops on a
+map mismatch, and shutdown flushes the writer safely outside the loader lock.
+Design: SPEC.md in this folder.

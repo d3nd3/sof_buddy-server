@@ -401,6 +401,46 @@ inline std::size_t ClsvBatchCount(const ClsvJob& job, const ClsvConfig& cfgIn,
     return n < left ? n : left;
 }
 
+// Headroom kept free in the client's netchan.message for other reliable
+// writers (snapshots use datagram; this is mailbox space for game/feature
+// messages that may land after the clsv tick and before the send).
+constexpr int kMailboxReserve = 64;
+
+// Bytes one stufftext send appends to client->netchan.message:
+// svc_stufftext opcode (1) + MSG_WriteString bytes including its NUL.
+inline int ClsvWirePacketBytes(const std::string& wire) {
+    return static_cast<int>(wire.size()) + 2;
+}
+
+// Number of the next batch that both the per_tick/interval pacing AND the
+// target client's reliable mailbox can accept. Returns 0 when the mailbox is
+// full/unknown so the job simply retries next tick instead of overflowing and
+// getting the player kicked. `msgMaxsize <= 0` or a bad cursize fails closed.
+inline std::size_t ClsvBatchFit(const ClsvJob& job, const ClsvConfig& cfgIn,
+                                unsigned long long nowTick, int msgCursize,
+                                int msgMaxsize, int reserveBytes) {
+    const std::size_t want = ClsvBatchCount(job, cfgIn, nowTick);
+    if (want == 0 || msgMaxsize <= 0 || msgCursize < 0)
+        return 0;
+    if (reserveBytes < 0)
+        reserveBytes = 0;
+    if (reserveBytes >= msgMaxsize)
+        return 0;
+    const int limit = msgMaxsize - reserveBytes;
+    if (msgCursize >= limit)
+        return 0;
+    int used = msgCursize;
+    std::size_t n = 0;
+    while (n < want) {
+        const int bytes = ClsvWirePacketBytes(FormatWire(job.plan[job.pos + n]));
+        if (bytes <= 0 || used + bytes > limit)
+            break;
+        used += bytes;
+        ++n;
+    }
+    return n;
+}
+
 inline bool ClsvElapsed(std::uint32_t nowMs, std::uint32_t startMs, std::uint32_t spanMs) {
     return static_cast<std::uint32_t>(nowMs - startMs) >= spanMs;
 }

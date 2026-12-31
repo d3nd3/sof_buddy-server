@@ -214,6 +214,49 @@ static void test_roster_roundtrip() {
     CHECK(out.userinfo == in.userinfo, "roster: userinfo");
 }
 
+static void test_userinfo_redaction() {
+    const std::string in =
+        "\\name\\Grim\\team_red_blue\\303041696\\model\\male"
+        "\\password\\hunter2\\skin\\base\\ServerPassword\\topsecret\\passwd\\x";
+    const std::string out = svdemo::RedactUserinfo(in);
+    CHECK(out.find("\\name\\Grim") != std::string::npos, "redact: keeps name");
+    CHECK(out.find("\\model\\male") != std::string::npos, "redact: keeps model");
+    CHECK(out.find("\\skin\\base") != std::string::npos, "redact: keeps skin");
+    CHECK(out.find("team_red_blue") != std::string::npos,
+          "redact: keeps key for structure");
+    CHECK(out.find("303041696") == std::string::npos, "redact: strips carrier guid");
+    CHECK(out.find("hunter2") == std::string::npos, "redact: strips password");
+    CHECK(out.find("topsecret") == std::string::npos, "redact: strips password key case-folded");
+    CHECK(out.find("\\passwd\\x") == std::string::npos, "redact: strips passwd");
+    CHECK(out.find("[redacted]") != std::string::npos, "redact: marker present");
+    CHECK(svdemo::RedactUserinfo("\\team_red_blue\\123456") ==
+              "\\team_red_blue\\[redacted]",
+          "redact: trailing key value");
+    CHECK(svdemo::RedactUserinfo("\\name\\Plain") == "\\name\\Plain",
+          "redact: non-sensitive unchanged");
+    CHECK(svdemo::RedactUserinfo("") == "", "redact: empty");
+    CHECK(svdemo::RedactUserinfo("\\password\\\\name\\Bob") ==
+              "\\password\\[redacted]\\name\\Bob",
+          "redact: empty sensitive value keeps following key");
+    // Store/read path carries the redacted form; raw carrier value is absent.
+    std::vector<std::uint8_t> file;
+    svdemo::WriteFileHeader(file, MakeInfo());
+    svdemo::RosterEntry entry;
+    entry.name = "Grim";
+    entry.userinfo = out;
+    svdemo::WriteRoster(file, entry);
+    svdemo::FileInfo info;
+    std::vector<svdemo::OwnedChunk> chunks;
+    CHECK(svdemo::ReadWholeFile(file, info, chunks), "redact: roster file parses");
+    svdemo::RosterEntry parsed;
+    CHECK(chunks.size() == 1 && svdemo::ParseRoster(chunks[0], parsed),
+          "redact: roster chunk parses");
+    CHECK(parsed.userinfo.find("303041696") == std::string::npos,
+          "redact: carrier not stored");
+    CHECK(parsed.userinfo.find("hunter2") == std::string::npos,
+          "redact: password not stored");
+}
+
 static void test_configstring_roundtrip() {
     std::vector<std::uint8_t> file;
     svdemo::WriteFileHeader(file, MakeInfo());
@@ -673,6 +716,7 @@ int main() {
     test_client_frame_roundtrip();
     test_client_frame_without_entity();
     test_roster_roundtrip();
+    test_userinfo_redaction();
     test_configstring_roundtrip();
     test_event_roundtrip();
     test_end_roundtrip();

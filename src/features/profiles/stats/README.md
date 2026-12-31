@@ -70,7 +70,8 @@ override), not this change.
   `<guid> <matches> <frags> <nickname> last_map=<map> last_seen=<utc>`
   Sorted by guid, capped at 4096 entries (same policy as the registry:
   past the cap, existing guids still update). Legacy `<guid> <nick>` lines
-  load as 0/0.
+  load as 0/0. Saves go through a same-directory `.tmp` file, flush/close,
+  then atomic `MoveFileExA` replace so a full disk cannot empty the old totals.
 - `matches.log` — append-only, one `match <seq> <utc> <map> <guid> <nick>`
   header plus N `player <guid> <frags> <team> <nick> [| <live>]` rows per
   recorded match. Sequence continues across restarts (headers counted on

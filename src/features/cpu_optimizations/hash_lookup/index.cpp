@@ -301,7 +301,16 @@ struct Index {
                 return;
             }
         }
-        last_head = h;
+        // Never cache a sofplus `~` temporary as the fast-path head: spsv
+        // frees those nodes itself, and a later permanent cvar can be
+        // allocated at the same address. A pointer-only cache would then
+        // mistake the new node for the already-synced old head and skip the
+        // walk, leaving the new cvar out of the table until the list changes
+        // again. Keeping last_head null for volatile heads costs one short
+        // walk over the leading temporaries, which the linear path already
+        // pays, and makes the address-reuse case sync normally.
+        const char* head_key = h ? KeyOf(h) : nullptr;
+        last_head = (head_key && !Volatile(head_key)) ? h : nullptr;
         if (new_anchor)
             anchor = new_anchor;
     }

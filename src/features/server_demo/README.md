@@ -33,13 +33,18 @@ Per client, per recorded tick, after the stock `ClientEndServerFrame` has run
 | `player_state_t` (200 B) | `gclient_t.ps`, `client+0` | camera, pmove origin/velocity, view angles, view offset, weapon, HUD stats |
 | `entity_state_t` (116 B) | `edict_t.s`, `ent+0` | body origin/angles, model/skin/frame, effects/events |
 | slot, frame, level time | game globals | grouping and playback clock |
-| name, userinfo, spectator flag | `gclient_t.pers`, `client+0xCC` | roster without needing configstrings |
+| name, userinfo, spectator flag | `gclient_t.pers`, `client+0xCC` | roster without needing configstrings (sensitive userinfo keys redacted before hashing/storage) |
 | active/spectator state | `gclient_t.resp.spectator`, `client+800` | current mode; falls back to `pers.spectator` (`client+0x2DC`) when unavailable |
 
 The two pointer fields inside `player_state_t` (`gun`, `bod`) are process-local;
-the recorder zeroes them on disk. Everything else is copied verbatim. The
-fixed-layout mirrors and their offsets are checked by `static_assert` in
-[`server_demo_format.h`](server_demo_format.h):
+the recorder zeroes them on disk. Everything else is copied verbatim, except
+that roster userinfo is passed through `svdemo::RedactUserinfo` before hashing
+and storage: `team_red_blue` and password-like keys become `[redacted]`, so
+live credentials do not land in a `.sbd`. Recordings made before this fix may
+still contain the original userinfo and must not be published; packet-enabled
+recordings (`_sofbuddy_svdemo_packets 1`) also contain raw server messages and
+need the same privacy care. The fixed-layout mirrors and their offsets are
+checked by `static_assert` in [`server_demo_format.h`](server_demo_format.h):
 
 ```
 pmove_state_t ....... 28 bytes
@@ -129,7 +134,10 @@ snapshot. (A synchronous 64 KiB flush on the game thread produced late
 snapshots: clients with `showclamp 1` printed `high clamp N` and the view
 weapon jittered whenever disk latency spiked.) Stop, map change and shutdown
 queue the `END` chunk, wait for the worker to drain and close, and only then
-remove a discarded automatic file.
+remove a discarded automatic file. The wrapped `game_export_t::Shutdown` does
+this before the engine unloads the DLL (outside the loader lock); the DllMain
+detach fallback waits on a completion event signaled before the worker thread
+exits, avoiding the loader-lock deadlock without waiting indefinitely.
 
 ### Size
 
@@ -154,12 +162,15 @@ that to about 17 KB/s. The default cap is 64 MiB (~40 minutes at 8 clients).
 
 Commands are server-console/rcon commands, registered at `GameDllLoaded`.
 `svdemo_start` refuses while another recording is active. During demomap,
-players also get `svdemo_list`, `svdemo_pick`, `svdemo_pause/play`,
-`svdemo_ff/rw/goto`, `svdemo_speed`, `svdemo_pov[_next|_prev]`,
-`svdemo_now` and `svdemo_download [slot|name]` in their client console (or
-as say words via the minigames seam); see SPEC.md §5.4. `svdemo_download`
-generates a one-time, per-player `.dm2` and stufftexts that client the
-engine `download` for it.
+players also get `svdemo_list`, `svdemo_pause/play`, `svdemo_ff/rw/goto`,
+`svdemo_speed`, `svdemo_pov[_next|_prev]`, `svdemo_now` and
+`svdemo_download [slot|name]` in their client console (or as say words via
+the minigames seam); `svdemo_pick` is console-only unless the server opts in
+with `_sofbuddy_svdemo_demomap_anyplayer 1`; see SPEC.md §5.4.
+`svdemo_download` generates a one-time, per-player `.dm2` and stufftexts that
+client the engine `download` for it. If the server changes to a map different
+from the playing demo's header map, playback stops and clears the resume cvar
+instead of stamping the old demo onto the new map.
 
 ## Cvars
 
@@ -175,7 +186,7 @@ All `ARCHIVE`, read live:
 | `_sofbuddy_svdemo_dir` | `demos` | Directory under the engine userdir. |
 | `_sofbuddy_svdemo_packets` | `0` | Also capture type-6 packet chunks (needed for `.dm2` export; larger files). |
 | `_sofbuddy_svdemo_demomap_loop` | `0` | Loop demomap playback at the end. |
-| `_sofbuddy_svdemo_demomap_anyplayer` | `1` | Players may `svdemo_pick` a demo during demomap. |
+| `_sofbuddy_svdemo_demomap_anyplayer` | `0` | Allow players to `svdemo_pick` during demomap (default console-only; opt in only on trusted servers). |
 | `_sofbuddy_svdemo_export_dir` | `sofbuddy-demos` | Directory (under userdir) for generated `.dm2` downloads. |
 
 Automatic mode does not start on the first client frame. It waits for a client

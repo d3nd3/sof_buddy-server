@@ -63,7 +63,10 @@ void Pg_SafeCbufExecute(void (*stock_cbuf)()) {
             const unsigned char c = buf[len];
             if (c == '"')
                 ++q;
-            if ((q & 1) == 0 && (c == ';' || c == '\n'))
+            // Same as stock (SoF.exe 0x2001856F): a newline always ends the
+            // line, only ';' is protected by quotes. Otherwise one unclosed
+            // quote swallows every command queued after it.
+            if (c == '\n' || ((q & 1) == 0 && c == ';'))
                 break;
             ++len;
         }

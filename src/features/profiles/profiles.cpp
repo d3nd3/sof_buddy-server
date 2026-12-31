@@ -402,20 +402,43 @@ void RegistryFsPath(char* out, std::size_t cap) {
     std::snprintf(out, cap, "%s/sofplus/data/profiles/registry.cfg", user);
 }
 
+// Write `text` to a same-directory temp file, flush/close it, then atomically
+// replace `path`. A full disk or short write leaves the previous file intact
+// instead of truncating the only copy of the roster/totals.
+bool AtomicWriteFile(const char* path, const std::string& text) {
+    if (!path || !path[0])
+        return false;
+    char tmp[544];
+    if (std::snprintf(tmp, sizeof(tmp), "%s.tmp", path) >=
+        static_cast<int>(sizeof(tmp)))
+        return false;
+    FILE* f = std::fopen(tmp, "wb");
+    if (!f)
+        return false;
+    bool ok = std::fwrite(text.data(), 1, text.size(), f) == text.size();
+    if (ok && std::fflush(f) != 0)
+        ok = false;
+    if (std::fclose(f) != 0)
+        ok = false;
+    if (!ok) {
+        std::remove(tmp);
+        return false;
+    }
+    if (!MoveFileExA(tmp, path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        std::remove(tmp);
+        return false;
+    }
+    return true;
+}
+
 bool Profiles_SaveRegistry() {
     char path[512];
     RegistryFsPath(path, sizeof(path));
     if (!path[0])
         return false;
     Buddy_FS_CreatePath(path);
-    FILE* f = std::fopen(path, "wb");
-    if (!f) {
-        Buddy_DebugPrintf("profiles: cannot open '%s' for save\n", path);
-        return false;
-    }
-    std::string text = g_registry.Save();
-    bool ok = std::fwrite(text.data(), 1, text.size(), f) == text.size();
-    std::fclose(f);
+    const std::string text = g_registry.Save();
+    const bool ok = AtomicWriteFile(path, text);
     if (!ok)
         Buddy_DebugPrintf("profiles: save to '%s' failed\n", path);
     return ok;
@@ -883,7 +906,11 @@ void ObserveUserinfo(int slot0, const char* userinfo, bool restoreAttempted = fa
 void ClearSlot(int slot0) {
     if (slot0 < 0 || slot0 >= profiles::kMaxSlots)
         return;
+    // Login throttling is per slot, not per connection: preserve it across
+    // disconnects / slot reuse so reconnecting cannot reset the lockout.
+    const profiles::LoginThrottle throttle = g_slots[slot0].loginThrottle;
     g_slots[slot0] = profiles::SlotState();
+    g_slots[slot0].loginThrottle = throttle;
     RefreshOutputs();
 }
 
@@ -920,10 +947,10 @@ bool ResolveRosterRef(const std::string& input, std::string* guidOut, std::strin
             *nickOut = nick;
         return true;
     }
-    if (profiles::IsLoginNumber(input)) {
+    if (profiles::IsLoginCode(input) || profiles::IsLoginNumber(input)) {
         std::string found, nick;
-        if (!profiles::LookupGuidByFold(g_registry.GuidToNick(), input, &found))
-            return fail("login number not in roster, or matches several (use full guid)");
+        if (!profiles::LookupGuidByLogin(g_registry.GuidToNick(), input, &found))
+            return fail("login code/number not in roster, or matches several (use full guid)");
         if (!g_registry.Lookup(found, &nick))
             return fail("not in roster");
         if (guidOut)
@@ -944,9 +971,9 @@ bool ResolveRosterRef(const std::string& input, std::string* guidOut, std::strin
     return true;
 }
 
-// Small number for display; falls back to the full guid when unfodable.
+// Short login code for display; falls back to the full guid when invalid.
 std::string SmallGuid(const std::string& guid) {
-    std::string num = profiles::GuidFoldDecimal(guid);
+    std::string num = profiles::LoginCodeDecimal(guid);
     return num.empty() ? guid : num;
 }
 
@@ -964,11 +991,11 @@ int ResolveSignoutSlot(const std::string& target, std::string* errOut) {
             *errOut = "guid not on any slot";
         return slot;
     }
-    if (profiles::IsLoginNumber(target)) {
+    if (profiles::IsLoginCode(target) || profiles::IsLoginNumber(target)) {
         std::string found;
-        if (!profiles::LookupGuidByFold(g_registry.GuidToNick(), target, &found)) {
+        if (!profiles::LookupGuidByLogin(g_registry.GuidToNick(), target, &found)) {
             if (errOut)
-                *errOut = "login number not on any slot, or matches several (use full guid)";
+                *errOut = "login code/number not on any slot, or matches several (use full guid)";
             return -1;
         }
         int slot = FindSlotByGuid(found);
@@ -1050,6 +1077,11 @@ bool SignoutSlot(int slot0) {
 // ---------------------------------------------------------------------------
 int __cdecl HkClientConnect(void* ent, char* userinfo) {
     int rc = 1;
+    // The engine calls ClientDisconnect only for spawned clients (SoF.exe
+    // 0x2005E1A9, 0x2005F37F). Someone who leaves while loading a map keeps
+    // guid and privilege in g_slots, and the next player would inherit them.
+    if (ent)
+        ClearSlot(SlotForEdict(ent));  // ignores -1
     if (g_origConnect)
         rc = g_origConnect(ent, userinfo);
     // No state yet: edict may not be inuse. Observe on Begin instead.
@@ -1424,10 +1456,10 @@ extern "C" void __cdecl profile_Del_f() {
     std::string guid, nick;
     if (profiles::GuidValid(a1)) {
         guid = a1;
-    } else if (profiles::IsLoginNumber(a1)) {
+    } else if (profiles::IsLoginCode(a1) || profiles::IsLoginNumber(a1)) {
         std::string found;
-        if (!profiles::LookupGuidByFold(g_registry.GuidToNick(), a1, &found)) {
-            Buddy_DebugPrintf("profile_del: login number not in roster, or matches several "
+        if (!profiles::LookupGuidByLogin(g_registry.GuidToNick(), a1, &found)) {
+            Buddy_DebugPrintf("profile_del: login code/number not in roster, or matches several "
                               "(use full guid)\n");
             NoteError();
             return;
@@ -1471,10 +1503,25 @@ extern "C" void __cdecl profile_Del_f() {
         guid = g;
         nick.clear();
     }
+    const bool existed = !guid.empty() && g_registry.Lookup(guid, nullptr);
     if (!g_registry.Remove(guid, nick, &err)) {
         Buddy_DebugPrintf("profile_del: %s\n", err.c_str());
         NoteError();
         return;
+    }
+    // Cached slot privilege/binding must not outlive the roster entry. Sign
+    // out (or clear if the client is already gone) every slot holding this
+    // guid so an admin immediately loses server powers on profile_del.
+    if (existed) {
+        int maxClients = GameMaxClients();
+        for (int i = 0; i < maxClients && i < profiles::kMaxSlots; ++i) {
+            if (g_slots[i].guid != guid)
+                continue;
+            if (EdictForSlot(i))
+                SignoutSlot(i);
+            else
+                ClearSlot(i);
+        }
     }
     Profiles_SaveRegistry();
     RefreshOutputs();
@@ -1521,20 +1568,20 @@ SigninBindResult BindSlotToRoster(void* ent, int slot, const std::string& guid,
     return SigninBindResult::kOk;
 }
 
-// Tell the player on ent their login number and how to reuse it. Console
-// print (not centerprint): it stays in their console to copy from. The
-// number is the guid fold without the team bit: fewer characters to store
-// and type than the full guid. Pink (P_PURPLE) with a console: prefix so it
+// Tell the player on ent their 12-digit login code and how to reuse it.
+// Console print (not centerprint): it stays in their console to copy from.
+// The code is derived from the full guid independently of the 23-bit
+// team_red_blue carrier fold. Pink (P_PURPLE) with a console: prefix so it
 // reads as an official server notice.
 void TellPlayerGuid(void* ent, const std::string& guid) {
     if (!ent || guid.empty())
         return;
-    const std::string num = profiles::GuidFoldDecimal(guid);
+    const std::string num = profiles::LoginCodeDecimal(guid);
     if (num.empty())
         return;
     constexpr char kLoginPink[] = "\006";
     Buddy_ClientPrintf(ent, kPrintConsoleHigh,
-                       "%sconsole: Your login number is %s - write it down: .login %s to sign "
+                       "%sconsole: Your login code is %s - write it down: .login %s to sign "
                        "yourself in.\n",
                        kLoginPink, num.c_str(), num.c_str());
 }
@@ -1708,9 +1755,10 @@ extern "C" void __cdecl profile_GetSlotById_f() {
     int found = -1;
     if (id && *id) {
         std::string guid = id;
-        if (!profiles::GuidValid(guid) && profiles::IsLoginNumber(guid)) {
+        if (!profiles::GuidValid(guid) &&
+            (profiles::IsLoginCode(guid) || profiles::IsLoginNumber(guid))) {
             std::string resolved;
-            if (profiles::LookupGuidByFold(g_registry.GuidToNick(), guid, &resolved))
+            if (profiles::LookupGuidByLogin(g_registry.GuidToNick(), guid, &resolved))
                 guid = resolved;
         }
         int maxClients = GameMaxClients();
@@ -1871,6 +1919,20 @@ bool Profiles_ClientLogin(void* ent, int slot1, const char* guidArg) {
             Buddy_ClientPrintf(ent, kPrintConsoleHigh, ".login: cannot resolve player slot\n");
         return true;
     }
+    const int slot0 = slot1 - 1;
+    const std::uint32_t nowMs = static_cast<std::uint32_t>(GetTickCount());
+    profiles::LoginThrottle& throttle = g_slots[slot0].loginThrottle;
+    if (throttle.IsLocked(nowMs)) {
+        const unsigned secs = (throttle.RetryAfterMs(nowMs) + 999u) / 1000u;
+        Buddy_ClientPrintf(ent, kPrintConsoleHigh,
+                           ".login: too many failed attempts; try again in %u s\n", secs);
+        return true;
+    }
+    auto fail = [&](const char* msg) {
+        throttle.NoteFailure(nowMs);
+        Buddy_ClientPrintf(ent, kPrintConsoleHigh, "%s\n", msg);
+        return true;
+    };
     std::string arg = guidArg ? guidArg : "";
     while (!arg.empty() &&
            std::isspace(static_cast<unsigned char>(arg.front())))
@@ -1883,37 +1945,31 @@ bool Profiles_ClientLogin(void* ent, int slot1, const char* guidArg) {
     std::string guid, nick;
     if (profiles::GuidValid(arg)) {
         guid = arg;
-        if (!g_registry.Lookup(guid, &nick)) {
-            Buddy_ClientPrintf(ent, kPrintConsoleHigh,
-                               ".login: guid not in roster (ask an admin to register you)\n");
-            return true;
-        }
-    } else if (!profiles::IsLoginNumber(arg)) {
-        Buddy_ClientPrintf(ent, kPrintConsoleHigh, "usage: .login <login number or guid>\n");
-        return true;
-    } else if (!profiles::LookupGuidByFold(g_registry.GuidToNick(), arg, &guid) ||
+        if (!g_registry.Lookup(guid, &nick))
+            return fail(".login: guid not in roster (ask an admin to register you)");
+    } else if (!profiles::IsLoginCode(arg) && !profiles::IsLoginNumber(arg)) {
+        return fail("usage: .login <login code or guid>");
+    } else if (!profiles::LookupGuidByLogin(g_registry.GuidToNick(), arg, &guid) ||
                !g_registry.Lookup(guid, &nick)) {
-        Buddy_ClientPrintf(ent, kPrintConsoleHigh,
-                           ".login: login number not in roster, or matches several profiles "
-                           "(use your full guid instead)\n");
-        return true;
+        return fail(".login: login code not in roster, or matches several profiles "
+                    "(use your full guid instead)");
     }
-    switch (BindSlotToRoster(ent, slot1 - 1, guid, nick)) {
+    switch (BindSlotToRoster(ent, slot0, guid, nick)) {
         case SigninBindResult::kTaken: {
             int owner = FindSlotByGuid(guid);
-            Buddy_ClientPrintf(ent, kPrintConsoleHigh, ".login: %s already on slot %d\n",
-                               nick.c_str(), owner);
-            return true;
+            char msg[256];
+            std::snprintf(msg, sizeof(msg), ".login: %s already on slot %d", nick.c_str(),
+                          owner);
+            return fail(msg);
         }
         case SigninBindResult::kNoTeam:
-            Buddy_ClientPrintf(ent, kPrintConsoleHigh, ".login: no team data yet\n");
-            return true;
+            return fail(".login: no team data yet");
         case SigninBindResult::kPushFailed:
-            Buddy_ClientPrintf(ent, kPrintConsoleHigh, ".login: push failed\n");
-            return true;
+            return fail(".login: push failed");
         case SigninBindResult::kOk:
             break;
     }
+    throttle.NoteSuccess();
     // No success print here: the broadcast welcome already confirms the
     // sign-in, and a second line reads as a duplicate.
     return true;
