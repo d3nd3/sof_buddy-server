@@ -68,8 +68,8 @@ The code is shared; only the profile changes. `SOF_BUDDY_PROFILE=...` or
 
 | Tier | Meaning | Features |
 |---|---|---|
-| stable | Production-safe, well-scoped | `stufftext`, `print_guard`, `sv_tracktime` |
-| unstable | Behaviour-changing, still moving | `clsv_pipe`, `minigames`, `profiles`, `skinteam_quiet` |
+| stable | Production-safe, well-scoped | `stufftext`, `print_guard`, `sv_tracktime`, `clsv_pipe`, `minigames`, `profiles`, `skinteam_quiet` |
+| unstable | Behaviour-changing, still moving | — (none currently) |
 | experimental | Deep engine/gameplay changes with unpredictable side effects | `cpu_optimizations`, `reliable_defer`, `ctf_spawn`, `server_demo`, `telemetry` |
 
 `experimental` is deliberately **disabled on master and unstable**. The

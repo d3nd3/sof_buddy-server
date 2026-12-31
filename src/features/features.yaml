@@ -56,25 +56,22 @@ features:
   sv_tracktime:
     tier: stable
 
-  # ---------------------------------------------------------------------------
-  # unstable
-  # ---------------------------------------------------------------------------
   # Stufftext content pipeline and one-time client download bootstrap.
   clsv_pipe:
-    tier: unstable
+    tier: stable
 
   # Client UI/menu platform (tictactoe, lagometer, cvar/command viewers).
   minigames:
-    tier: unstable
+    tier: stable
 
   # Persistent identity, roster privileges, stats and gamepark transfer.
   profiles:
-    tier: unstable
+    tier: stable
 
   # Overrides PB_InitBody/player_die/configstring to stop spurious team
   # messages. Touches team respawn state.
   skinteam_quiet:
-    tier: unstable
+    tier: stable
 
   # ---------------------------------------------------------------------------
   # experimental

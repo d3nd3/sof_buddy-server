@@ -34,7 +34,7 @@ tricky pieces:
 4. Slots are 1-based. `MgSlotSpawned` / `MgEdictForSlot` validate;
    `MgMaxClients` bounds loops. Admin commands: `MgRegisterConsoleCommand`.
 5. Nested games are compiled with the parent `minigames` feature (tier:
-   `unstable`), so they do not get their own `features.yaml` entry.
+   `stable`), so they do not get their own `features.yaml` entry.
 
 ## Offsets (verified, no magic)
 

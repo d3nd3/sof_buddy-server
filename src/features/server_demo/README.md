@@ -125,8 +125,11 @@ replay.
 Capture appends chunks on the game thread into a 64 KiB in-memory block; a
 dedicated worker thread performs all file writes (`fwrite`/`fflush`/`fclose`).
 Disk latency therefore never stalls `ClientEndServerFrame` or delays a
-snapshot. Stop, map change and shutdown queue the `END` chunk, wait for the
-worker to drain and close, and only then remove a discarded automatic file.
+snapshot. (A synchronous 64 KiB flush on the game thread produced late
+snapshots: clients with `showclamp 1` printed `high clamp N` and the view
+weapon jittered whenever disk latency spiked.) Stop, map change and shutdown
+queue the `END` chunk, wait for the worker to drain and close, and only then
+remove a discarded automatic file.
 
 ### Size
 
