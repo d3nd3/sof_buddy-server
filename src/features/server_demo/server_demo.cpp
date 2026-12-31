@@ -1482,6 +1482,10 @@ void StampCamera(void* ent) {
     char* dst = static_cast<char*>(client);
     const char* srcp = reinterpret_cast<const char*>(&cf.ps);
     std::memcpy(dst + 0, srcp + 0, 28);     // pmove (origin/velocity/type)
+    // PM_FREEZE, as the client sets itself while attractloop is on. With a
+    // normal type it draws its own predicted mouse angles, not viewangles.
+    // The game sets pm_type again on the next ClientThink.
+    *reinterpret_cast<std::int32_t*>(dst) = 5;
     std::memcpy(dst + 28, srcp + 28, 24);   // viewangles + viewoffset
     std::memcpy(dst + 112, srcp + 112, 10); // gun uuid/type/clip/ammo/reload
     std::memcpy(dst + 148, srcp + 148, 4);  // fov

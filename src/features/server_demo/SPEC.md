@@ -154,8 +154,11 @@ map clears it and the resume cvar.
   - every connected viewer: stamp the camera fields of its `ps`
     (`pmove.origin/velocity`, `viewangles`, `viewoffset`, `fov`, HUD stats)
     from its chosen POV slot's recorded `ps` at this frame (nearest earlier
-    frame if the POV slot is absent here). Viewers' own edicts keep their
-    ghost bodies from the previous bullet.
+    frame if the POV slot is absent here). Also stamp `pmove.pm_type =
+    PM_FREEZE (5)` so the client uses the stamped viewangles instead of its
+    own predicted mouse angles (the game sets pm_type again on the next
+    ClientThink). Viewers' own edicts keep their ghost bodies from the
+    previous bullet.
 - Viewers are normal connected clients in spectator/limbo. Chat, votes and
   menus are stock game paths and are not intercepted. The game DLL keeps
   ticking real frames (spectator fly-move) between stamps; the stamp wins
