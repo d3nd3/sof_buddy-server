@@ -122,6 +122,12 @@ Automatic recordings that never see damage or a frag are discarded instead of
 being published, so an idle spectator/limbo/test client cannot create an empty
 replay.
 
+Capture appends chunks on the game thread into a 64 KiB in-memory block; a
+dedicated worker thread performs all file writes (`fwrite`/`fflush`/`fclose`).
+Disk latency therefore never stalls `ClientEndServerFrame` or delays a
+snapshot. Stop, map change and shutdown queue the `END` chunk, wait for the
+worker to drain and close, and only then remove a discarded automatic file.
+
 ### Size
 
 At 8 clients and 10 Hz, one client-frame is 328 bytes (ps + entity), so a
@@ -135,10 +141,10 @@ that to about 17 KB/s. The default cap is 64 MiB (~40 minutes at 8 clients).
 | Command | Action |
 |---|---|
 | `svdemo_start [name]` | Start a recording. Without a name: `<map>_YYYYMMDD_HHMMSS.sbd`. |
-| `svdemo_stop` | Write `END`, flush and close. |
+| `svdemo_stop` | Write `END`, wait for the worker to flush and close. |
 | `svdemo_status` | File, map, frame range, client-frames, bytes, interval, entity mode. |
 | `svdemo_mark <text...>` | Insert an `EVENT` at the current frame (useful for highlights). |
-| `svdemo_flush` | Flush the 64 KiB write buffer now. |
+| `svdemo_flush` | Queue the pending block and wait until the worker has written it. |
 | `svdemo_roster` | Force every slot's roster entry to be re-emitted next tick. |
 | `svdemo_demomap <name>` | Enter demomap playback of a validated recording (map-change + resume rules in SPEC.md §5.1). |
 | `svdemo_demomap_stop` | Leave demomap state; clears the resume cvar. |

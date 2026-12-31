@@ -49,6 +49,7 @@
 
 #include <cstdarg>
 #include <cstddef>
+#include <deque>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -159,6 +160,149 @@ struct RecordingState {
 };
 
 RecordingState g_rec;
+
+// Off-game-thread file writer. The game thread only appends to g_rec.buffer and
+// hands full blocks to this queue; disk I/O (including the 64 KiB boundary
+// writes and the final close) never runs in ClientEndServerFrame.
+struct DemoWriterState {
+    CRITICAL_SECTION lock = {};
+    bool lockInit = false;
+    HANDLE event = nullptr;
+    HANDLE thread = nullptr;
+    std::deque<std::vector<std::uint8_t>> queue;
+    bool stopping = false;
+    bool busy = false;
+    volatile LONG error = 0;
+};
+
+DemoWriterState g_writer;
+
+DWORD WINAPI DemoWriterThreadProc(LPVOID) {
+    for (;;) {
+        std::vector<std::uint8_t> block;
+        bool stopping = false;
+        EnterCriticalSection(&g_writer.lock);
+        if (!g_writer.queue.empty()) {
+            block = std::move(g_writer.queue.front());
+            g_writer.queue.pop_front();
+            g_writer.busy = true;
+        } else {
+            stopping = g_writer.stopping;
+        }
+        LeaveCriticalSection(&g_writer.lock);
+
+        if (block.empty()) {
+            if (stopping)
+                break;
+            WaitForSingleObject(g_writer.event, 50);
+            continue;
+        }
+        if (InterlockedCompareExchange(&g_writer.error, 0, 0) == 0) {
+            if (!g_rec.file ||
+                std::fwrite(block.data(), 1, block.size(), g_rec.file) != block.size()) {
+                InterlockedExchange(&g_writer.error, 1);
+            }
+        }
+        EnterCriticalSection(&g_writer.lock);
+        g_writer.busy = false;
+        LeaveCriticalSection(&g_writer.lock);
+    }
+    if (g_rec.file) {
+        if (std::fflush(g_rec.file) != 0 ||
+            std::fclose(g_rec.file) != 0) {
+            InterlockedExchange(&g_writer.error, 1);
+        }
+        g_rec.file = nullptr;
+    }
+    return 0;
+}
+
+bool WriterStart() {
+    if (g_writer.thread)
+        return true;
+    InitializeCriticalSection(&g_writer.lock);
+    g_writer.lockInit = true;
+    g_writer.event = CreateEventA(nullptr, FALSE, FALSE, nullptr);
+    g_writer.queue.clear();
+    g_writer.stopping = false;
+    g_writer.busy = false;
+    InterlockedExchange(&g_writer.error, 0);
+    if (!g_writer.event) {
+        DeleteCriticalSection(&g_writer.lock);
+        g_writer.lockInit = false;
+        return false;
+    }
+    g_writer.thread = CreateThread(nullptr, 0, DemoWriterThreadProc, nullptr, 0, nullptr);
+    if (!g_writer.thread) {
+        CloseHandle(g_writer.event);
+        g_writer.event = nullptr;
+        DeleteCriticalSection(&g_writer.lock);
+        g_writer.lockInit = false;
+        return false;
+    }
+    return true;
+}
+
+bool WriterQueueBuffer() {
+    if (!g_writer.thread)
+        return false;
+    if (InterlockedCompareExchange(&g_writer.error, 0, 0) != 0)
+        return false;
+    if (g_rec.buffer.empty())
+        return true;
+    EnterCriticalSection(&g_writer.lock);
+    g_writer.queue.push_back(std::move(g_rec.buffer));
+    g_rec.buffer.clear();
+    LeaveCriticalSection(&g_writer.lock);
+    SetEvent(g_writer.event);
+    return true;
+}
+
+bool WriterWaitIdle() {
+    if (!g_writer.thread)
+        return false;
+    for (;;) {
+        EnterCriticalSection(&g_writer.lock);
+        const bool idle = g_writer.queue.empty() && !g_writer.busy;
+        LeaveCriticalSection(&g_writer.lock);
+        if (idle)
+            break;
+        Sleep(1);
+    }
+    return InterlockedCompareExchange(&g_writer.error, 0, 0) == 0;
+}
+
+// Queue all pending bytes, wait for the worker to drain and close the file.
+// Only runs at stop/map-change/shutdown, never on the per-tick capture path.
+bool WriterFinish() {
+    if (!g_writer.thread) {
+        if (g_rec.file) {
+            std::fclose(g_rec.file);
+            g_rec.file = nullptr;
+        }
+        return false;
+    }
+    EnterCriticalSection(&g_writer.lock);
+    g_writer.stopping = true;
+    LeaveCriticalSection(&g_writer.lock);
+    SetEvent(g_writer.event);
+    WaitForSingleObject(g_writer.thread, INFINITE);
+    const bool ok = InterlockedCompareExchange(&g_writer.error, 0, 0) == 0;
+    CloseHandle(g_writer.thread);
+    g_writer.thread = nullptr;
+    if (g_writer.event) {
+        CloseHandle(g_writer.event);
+        g_writer.event = nullptr;
+    }
+    if (g_writer.lockInit) {
+        DeleteCriticalSection(&g_writer.lock);
+        g_writer.lockInit = false;
+    }
+    g_writer.queue.clear();
+    g_writer.stopping = false;
+    g_writer.busy = false;
+    return ok;
+}
 
 // Per-slot play evidence for auto-start. A connected, spawned non-spectator
 // client is not enough: idle test/limbo clients look like players to the game,
@@ -682,34 +826,35 @@ void BuildRecordingPath(const char* requested, char* out, std::size_t cap) {
 // File writer.
 // ---------------------------------------------------------------------------
 bool FlushBuffer() {
-    if (!g_rec.file || g_rec.buffer.empty())
+    if (g_rec.buffer.empty())
         return true;
-    const std::size_t n =
-        std::fwrite(g_rec.buffer.data(), 1, g_rec.buffer.size(), g_rec.file);
-    g_rec.bytes += n;
-    if (n != g_rec.buffer.size()) {
-        // Keep only the unwritten tail. A later flush (or the END attempt)
-        // must not duplicate the prefix that did reach the file.
-        g_rec.buffer.erase(g_rec.buffer.begin(),
-                           g_rec.buffer.begin() + static_cast<std::ptrdiff_t>(n));
-        g_rec.ioError = true;
-        if (!g_shuttingDown)
-            Buddy_DebugPrintf("[svdemo] write failed: %s\n", g_rec.path.c_str());
+    if (!g_writer.thread)
         return false;
-    }
-    g_rec.buffer.clear();
-    return true;
+    return WriterQueueBuffer();
 }
 
 bool AppendChunk(const std::vector<std::uint8_t>& chunk) {
     if (!g_rec.active)
         return false;
-    if (g_rec.maxBytes && g_rec.bytes + g_rec.buffer.size() + chunk.size() > g_rec.maxBytes) {
+    if (InterlockedCompareExchange(&g_writer.error, 0, 0) != 0) {
+        g_rec.ioError = true;
+        if (!g_shuttingDown)
+            Buddy_DebugPrintf("[svdemo] write failed: %s\n", g_rec.path.c_str());
+        StopRecording(svdemo::kEndError);
+        return false;
+    }
+    // g_rec.bytes counts accepted bytes (buffer + queued + written), so the
+    // size cap stays exact without querying the writer thread.
+    if (g_rec.maxBytes && g_rec.bytes + chunk.size() > g_rec.maxBytes) {
         StopRecording(svdemo::kEndSizeCap);
         return false;
     }
+    g_rec.bytes += chunk.size();
     g_rec.buffer.insert(g_rec.buffer.end(), chunk.begin(), chunk.end());
     if (g_rec.buffer.size() >= kFlushThreshold && !FlushBuffer()) {
+        g_rec.ioError = true;
+        if (!g_shuttingDown)
+            Buddy_DebugPrintf("[svdemo] write failed: %s\n", g_rec.path.c_str());
         StopRecording(svdemo::kEndError);
         return false;
     }
@@ -800,7 +945,6 @@ void StopRecording(std::uint8_t reason) {
     const bool wasActive = g_rec.active;
     const std::string path = g_rec.path;
     const std::uint64_t frames = g_rec.clientFrames;
-    const std::uint64_t bytes = g_rec.bytes + g_rec.buffer.size();
     // Automatic files only exist for real play. Movement alone is not enough:
     // a test/limbo client can wander the map without ever fighting. If no
     // damage or frag occurred before the stop, discard the file so demosync
@@ -808,8 +952,11 @@ void StopRecording(std::uint8_t reason) {
     const bool discard = wasActive && g_rec.automatic &&
                          (!g_rec.combatSeen || frames == 0);
 
+    if (InterlockedCompareExchange(&g_writer.error, 0, 0) != 0)
+        g_rec.ioError = true;
+    const std::uint64_t bytes = g_rec.bytes;
     g_rec.active = false;
-    if (g_rec.file) {
+    if (g_rec.file || g_writer.thread) {
         if (wasActive) {
             svdemo::EndInfo end;
             end.first_frame = g_rec.firstFrame;
@@ -826,7 +973,8 @@ void StopRecording(std::uint8_t reason) {
             g_rec.buffer.insert(g_rec.buffer.end(), tail.begin(), tail.end());
         }
         FlushBuffer();
-        std::fclose(g_rec.file);
+        if (!WriterFinish())
+            g_rec.ioError = true;
         g_rec.file = nullptr;
     }
 
@@ -883,6 +1031,12 @@ bool StartRecording(const char* requested, bool automatic) {
 
     ResetRecordingState();
     g_rec.file = file;
+    if (!WriterStart()) {
+        std::fclose(file);
+        g_rec.file = nullptr;
+        ResetRecordingState();
+        return false;
+    }
     g_rec.path = path;
     g_rec.map = map;
     g_rec.levelName = LevelName();
@@ -910,10 +1064,12 @@ bool StartRecording(const char* requested, bool automatic) {
     info.server_name = g_serverName;
     std::vector<std::uint8_t> header;
     svdemo::WriteFileHeader(header, info);
+    g_rec.bytes += header.size();
     g_rec.buffer.insert(g_rec.buffer.end(), header.begin(), header.end());
 
     if (!FlushBuffer()) {
-        std::fclose(g_rec.file);
+        WriterFinish();
+        g_rec.file = nullptr;
         ResetRecordingState();
         return false;
     }
@@ -2124,7 +2280,7 @@ extern "C" void __cdecl svdemo_Status_f() {
         g_rec.path.c_str(), g_rec.map.c_str(), g_rec.levelName.c_str(),
         static_cast<unsigned>(g_rec.firstFrame), static_cast<unsigned>(g_rec.lastFrame),
         static_cast<unsigned>(g_rec.clientFrames),
-        static_cast<unsigned>(g_rec.bytes + g_rec.buffer.size()),
+        static_cast<unsigned>(g_rec.bytes),
         static_cast<unsigned>(g_rec.maxSlot), g_rec.interval, g_rec.entities ? 1 : 0,
         g_rec.automatic ? 1 : 0, g_rec.combatSeen ? 1 : 0, CountLivePlayers(),
         static_cast<unsigned>(g_rec.lastLevelMs));
@@ -2160,10 +2316,12 @@ extern "C" void __cdecl svdemo_Flush_f() {
         Buddy_DebugPrintf("[svdemo] not recording\n");
         return;
     }
-    if (FlushBuffer())
+    if (FlushBuffer() && WriterWaitIdle())
         Buddy_DebugPrintf("[svdemo] flushed (%u bytes)\n", static_cast<unsigned>(g_rec.bytes));
-    else
+    else {
+        g_rec.ioError = true;
         StopRecording(svdemo::kEndError);
+    }
 }
 
 extern "C" void __cdecl svdemo_Roster_f() {
