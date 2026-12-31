@@ -13,8 +13,10 @@ a 10 Hz recording does not block the tick. Files are written under
 player to move, take damage or score, stops after 15 seconds without a live
 player, and discards a file that never saw damage or a frag, so idle
 spectator/limbo/test clients do not publish empty replays. `svdemo_demomap
-<name>` plays a validated recording back to connected clients as a shared
-watch-party (list/pick/pause/ff/rewind/goto/speed/POV, chat untouched), and
+<name|path.sbd>` plays a validated `.sbd` recording directly (an explicit
+server-side path for the server console, or a name in the demo directory)
+back to connected clients as a shared watch-party (list, pick, pause, ff,
+rewind, goto, speed and POV controls; chat untouched), and
 `svdemo_download [slot|name]` exports a stock `.dm2` of one recorded player
 from the optional packet side-channel (`_sofbuddy_svdemo_packets 1`) as a
 one-time per-player download. Roster userinfo redacts `team_red_blue` and

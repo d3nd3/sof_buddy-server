@@ -34,6 +34,7 @@
 #include "server_demo.h"
 #include "server_demo_format.h"
 #include "demo_index.h"
+#include "demo_path_logic.h"
 #include "dm2_export.h"
 
 #include "buddy_import.h"
@@ -101,6 +102,7 @@ constexpr unsigned kEngineClientStride = 0xD2AC;
 constexpr unsigned kEngineClientStateOfs = 0x00;
 constexpr int kEngineClientStateSpawned = 3;
 constexpr std::size_t kFlushThreshold = 64 * 1024;
+constexpr std::size_t kCbufLineCap = 512;
 constexpr int kCmdNameOfs = 0x04;
 constexpr int kCmdFnOfs = 0x08;
 
@@ -1251,39 +1253,80 @@ bool MapNameEquals(const std::string& a, const std::string& b) {
     return _stricmp(a.c_str(), b.c_str()) == 0;
 }
 
-void QueueCbufLine(const std::string& line) {
+bool QueueCbufLine(const std::string& line) {
     auto add = detour_Cbuf_AddText::oCbuf_AddText;
     if (!add || !IsExecutableCodeAddress(reinterpret_cast<const void*>(add)))
-        return;
-    char buf[512];
-    std::snprintf(buf, sizeof(buf), "%s", line.c_str());
+        return false;
+    if (line.size() >= kCbufLineCap ||
+        line.find('\0') != std::string::npos)
+        return false;
+    char buf[kCbufLineCap];
+    std::memcpy(buf, line.data(), line.size());
+    buf[line.size()] = '\0';
     add(buf);
+    return true;
 }
 
-void SetPlayingCvar(const char* base_name) {
-    QueueCbufLine(std::string("set _sofbuddy_svdemo_playing \"") +
-                  (base_name ? base_name : "") + "\"\n");
+bool SetPlayingCvar(const char* playing_ref) {
+    return QueueCbufLine(std::string("set _sofbuddy_svdemo_playing \"") +
+                         (playing_ref ? playing_ref : "") + "\"\n");
 }
 
 void ClearPlayingCvar() {
     QueueCbufLine("set _sofbuddy_svdemo_playing \"\"\n");
 }
 
-// Resolves a user-supplied demo name to <userdir>/<dir>/<name>.sbd plus the
-// sanitized base name. Traversal-safe: SanitizeName maps '/' to '_'.
+// Resolves a user-supplied demo name (or, when `allow_explicit_path` is set,
+// an explicit `.sbd` path) to a disk path plus the sanitized base name.
+// Name mode is traversal-safe: SanitizeName maps '/' to '_'.
+// `allow_explicit_path` is enabled only for the server-console command and
+// boot-time resume; it lets an admin point svdemo_demomap at an existing
+// `.sbd` anywhere on disk (e.g. a file copied in from another machine).
 bool ResolveDemoPath(const char* requested, char* out_path, std::size_t cap,
-                     char* out_base, std::size_t base_cap) {
+                     char* out_base, std::size_t base_cap,
+                     bool allow_explicit_path = false,
+                     char* out_play_ref = nullptr, std::size_t play_ref_cap = 0) {
     if (!requested || !requested[0] || !out_path || cap == 0)
         return false;
+    std::string req = requested;
+    if (allow_explicit_path && svdemo::HasExplicitPath(req)) {
+        if (!svdemo::IsSafePlayingRef(req))
+            return false;
+        std::string path = req;
+        if (!svdemo::EndsWithSbd(path))
+            path += ".sbd";
+        if (!svdemo::IsSafePlayingRef(path))
+            return false;
+        const std::string stem = svdemo::DemoStem(path);
+        char base[80];
+        SanitizeName(stem.c_str(), base, sizeof(base));
+        if (out_base && base_cap)
+            std::snprintf(out_base, base_cap, "%s", base);
+        if (out_play_ref && play_ref_cap &&
+            std::snprintf(out_play_ref, play_ref_cap, "%s", path.c_str()) >=
+                static_cast<int>(play_ref_cap))
+            return false;
+        if (std::snprintf(out_path, cap, "%s", path.c_str()) >=
+            static_cast<int>(cap))
+            return false;
+        return true;
+    }
     char base[80];
     SanitizeName(requested, base, sizeof(base));
     const std::size_t n = std::strlen(base);
-    if (n > 4 && std::strcmp(base + n - 4, ".sbd") == 0)
+    if (n > 4 && (base[n - 4] == '.') &&
+        (base[n - 3] == 's' || base[n - 3] == 'S') &&
+        (base[n - 2] == 'b' || base[n - 2] == 'B') &&
+        (base[n - 1] == 'd' || base[n - 1] == 'D'))
         base[n - 4] = '\0';
     if (out_base && base_cap)
         std::snprintf(out_base, base_cap, "%s", base);
+    if (out_play_ref && play_ref_cap)
+        std::snprintf(out_play_ref, play_ref_cap, "%s", base);
     const char* user = g_userdir.empty() ? "." : g_userdir.c_str();
-    std::snprintf(out_path, cap, "%s/%s/%s.sbd", user, ServerDemo_Dir(), base);
+    if (std::snprintf(out_path, cap, "%s/%s/%s.sbd", user, ServerDemo_Dir(), base) >=
+        static_cast<int>(cap))
+        return false;
     return out_path[0] != '\0';
 }
 
@@ -1529,7 +1572,8 @@ std::string LatestRosterName(int slot1, std::uint32_t at_frame) {
     return name;
 }
 
-bool StartDemomap(const char* requested, std::string& msg) {
+bool StartDemomap(const char* requested, std::string& msg,
+                  bool allow_explicit_path = false) {
     if (!ServerDemo_Enabled()) {
         msg = "svdemo is disabled (_sofbuddy_svdemo 0)";
         return false;
@@ -1540,8 +1584,10 @@ bool StartDemomap(const char* requested, std::string& msg) {
     }
     char path[512];
     char base[80];
-    if (!ResolveDemoPath(requested, path, sizeof(path), base, sizeof(base))) {
-        msg = "usage: svdemo_demomap <name>";
+    char play_ref[512];
+    if (!ResolveDemoPath(requested, path, sizeof(path), base, sizeof(base),
+                         allow_explicit_path, play_ref, sizeof(play_ref))) {
+        msg = "usage: svdemo_demomap <name|path.sbd>";
         return false;
     }
     // Peek-validate before touching current state or the map.
@@ -1563,14 +1609,25 @@ bool StartDemomap(const char* requested, std::string& msg) {
         return false;
     }
     const std::string demo_map = peek_idx.header.map_name;
+    const bool map_change = !MapNameEquals(demo_map, LevelMapName());
+    const std::string set_line = std::string("set _sofbuddy_svdemo_playing \"") +
+                                 play_ref + "\"\n";
+    const std::string switch_line =
+        map_change ? set_line + "map " + demo_map + "\n" : std::string();
+    if ((map_change ? switch_line.size() : set_line.size()) >= kCbufLineCap) {
+        msg = "demo path or map name too long";
+        return false;
+    }
     UnloadDemo();
     g_play.name = base;
     g_play.path = path;
-    if (!MapNameEquals(demo_map, LevelMapName())) {
+    if (map_change) {
         // One insert containing both lines: cmdpark's level-change detection
         // keeps the pair in cmd_text in order across the map change.
-        QueueCbufLine(std::string("set _sofbuddy_svdemo_playing \"") + base +
-                      "\"\nmap " + demo_map + "\n");
+        if (!QueueCbufLine(switch_line)) {
+            msg = "cannot queue map switch";
+            return false;
+        }
         g_play.pending_resume = true;
         g_play.pending_map = demo_map;
         g_play.pending_from_map = LevelMapName();
@@ -1578,7 +1635,10 @@ bool StartDemomap(const char* requested, std::string& msg) {
         msg = "switching to map " + demo_map + " for demo " + base;
         return true;
     }
-    SetPlayingCvar(base);
+    if (!SetPlayingCvar(play_ref)) {
+        msg = "cannot queue playback cvar";
+        return false;
+    }
     if (!LoadDemoValidated(path, base, err)) {
         msg = "load failed: " + err;
         ClearPlayingCvar();
@@ -2235,7 +2295,8 @@ void ServerDemo_OnGameDllLoaded(void* gameExport) {
         if (want && want[0]) {
             char path[512];
             char base[80];
-            if (ResolveDemoPath(want, path, sizeof(path), base, sizeof(base))) {
+            if (ResolveDemoPath(want, path, sizeof(path), base, sizeof(base),
+                                true)) {
                 FileByteSource peek;
                 svdemo::DemoIndex peek_idx;
                 std::string err;
@@ -2436,11 +2497,11 @@ extern "C" void __cdecl svdemo_Demomap_f() {
     const char* name =
         argc >= 2 && detour_Cmd_Argv::oCmd_Argv ? SOF_EP_Cmd_Argv(1) : nullptr;
     if (!name || !name[0]) {
-        Buddy_DebugPrintf("[svdemo] usage: svdemo_demomap <name>\n");
+        Buddy_DebugPrintf("[svdemo] usage: svdemo_demomap <name|path.sbd>\n");
         return;
     }
     std::string msg;
-    StartDemomap(name, msg);
+    StartDemomap(name, msg, true);
     Buddy_DebugPrintf("[svdemo] %s\n", msg.c_str());
 }
 

@@ -116,7 +116,13 @@ At demomap load the server scans the file once and builds, in memory:
 ### 5.1 Entering / leaving
 
 Server console: `svdemo_demomap <name>` (name = demo file base name in the
-record dir, `.sbd` optional). `svdemo_demomap_stop` leaves demomap state.
+record dir, `.sbd` optional) or `svdemo_demomap <path.sbd>` (an explicit path
+to a `.sbd` file anywhere the server can read, e.g. copied in from another
+machine). `svdemo_pick` from players still resolves names only in the record
+dir, never arbitrary paths. `svdemo_demomap` loads the `.sbd` state container
+directly; packet chunks 6 are not required. `.dm2` is only the per-player
+download/export format from section 6. `svdemo_demomap_stop` leaves demomap
+state.
 Refusals (fail closed, message on console):
 
 - a recording is active, or the feature master is off;

@@ -157,7 +157,7 @@ that to about 17 KB/s. The default cap is 64 MiB (~40 minutes at 8 clients).
 | `svdemo_mark <text...>` | Insert an `EVENT` at the current frame (useful for highlights). |
 | `svdemo_flush` | Queue the pending block and wait until the worker has written it. |
 | `svdemo_roster` | Force every slot's roster entry to be re-emitted next tick. |
-| `svdemo_demomap <name>` | Enter demomap playback of a validated recording (map-change + resume rules in SPEC.md §5.1). |
+| `svdemo_demomap <name\|path.sbd>` | Enter demomap playback of a validated `.sbd` recording by name in the demo dir or explicit server-side path (map-change + resume rules in SPEC.md §5.1). |
 | `svdemo_demomap_stop` | Leave demomap state; clears the resume cvar. |
 
 Commands are server-console/rcon commands, registered at `GameDllLoaded`.
@@ -274,6 +274,11 @@ svdemo_status
 svdemo_mark test-highlight
 svdemo_stop
 ```
+
+`svdemo_demomap` reads the `.sbd` state demo directly (state chunks 1–5 are
+enough; no packet side-channel is needed); `.dm2` is only the export/download
+format from `svdemo_download`. The server console also accepts an explicit
+`.sbd` path, while player `svdemo_pick` stays name-only in the demo directory.
 
 The console should show `recording: <userdir>/demos/test.sbd`, then a summary
 with the client-frame count. A successful stop writes an `END` chunk; the

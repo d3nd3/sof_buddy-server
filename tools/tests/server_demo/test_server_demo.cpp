@@ -6,6 +6,7 @@
 
 #include "server_demo_format.h"
 #include "demo_index.h"
+#include "demo_path_logic.h"
 #include "dm2_export.h"
 
 #include <cmath>
@@ -336,6 +337,26 @@ static void test_rejects_bad_magic_and_truncation() {
     bad_version[8] = 99;
     bad_version[9] = 0;
     CHECK(!svdemo::ReadWholeFile(bad_version, info, chunks), "bad version rejected");
+}
+
+static void test_demo_path_logic() {
+    CHECK(!svdemo::HasExplicitPath("jc_sv1"), "path: bare name");
+    CHECK(!svdemo::HasExplicitPath("jc_sv1.sbd"), "path: bare sbd name");
+    CHECK(svdemo::HasExplicitPath("C:\\demos\\jc_sv1.sbd"), "path: windows path");
+    CHECK(svdemo::HasExplicitPath("/tmp/jc_sv1.sbd"), "path: posix path");
+    CHECK(svdemo::EndsWithSbd("x.sbd") && svdemo::EndsWithSbd("X.SBD"),
+          "path: sbd extension case-insensitive");
+    CHECK(!svdemo::EndsWithSbd("x.svd"), "path: svd is not sbd");
+    CHECK(svdemo::DemoStem("C:\\demos\\jc_sv1.SBD") == "jc_sv1",
+          "path: stem from windows path");
+    CHECK(svdemo::DemoStem("/tmp/jc_sv1.sbd") == "jc_sv1",
+          "path: stem from posix path");
+    CHECK(svdemo::DemoStem("jc_sv1") == "jc_sv1", "path: stem bare");
+    CHECK(svdemo::IsSafePlayingRef("C:\\demos\\jc_sv1.sbd"),
+          "path: safe playing ref");
+    CHECK(!svdemo::IsSafePlayingRef("dir/\"bad.sbd"), "path: quote rejected");
+    CHECK(!svdemo::IsSafePlayingRef("dir/bad\n.sbd"), "path: newline rejected");
+    CHECK(!svdemo::IsSafePlayingRef(""), "path: empty rejected");
 }
 
 static void test_structure_sizes() {
@@ -711,6 +732,7 @@ static void test_dm2_export() {
 }
 
 int main() {
+    test_demo_path_logic();
     test_structure_sizes();
     test_header_roundtrip();
     test_client_frame_roundtrip();
