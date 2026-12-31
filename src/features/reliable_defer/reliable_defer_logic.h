@@ -87,6 +87,23 @@ inline RelDefAction RelDef_Classify(int msgCursize, int incomingLen, int reliabl
     return RELDEF_WRITE_NOW;
 }
 
+// Maximum reliable payload that can ride in the same packet as a snapshot of
+// snapLen bytes without Netchan_Transmit dropping the snapshot. The wire
+// packet is kRelDefWireHdrBytes + reliable + snapshot and must fit
+// lim.buffersize; the reliable side also fits lim.msgMaxsize.
+inline int RelDef_FramePayloadLimit(int snapLen, const RelDefLimits& lim) {
+    if (lim.buffersize <= 0 || lim.msgMaxsize <= 0)
+        return 0;
+    if (snapLen < 0)
+        snapLen = 0;
+    int cap = lim.buffersize - kRelDefWireHdrBytes - snapLen;
+    if (cap > lim.msgMaxsize)
+        cap = lim.msgMaxsize;
+    if (cap < 0)
+        cap = 0;
+    return cap;
+}
+
 inline bool RelDef_CanDrip(int reliableLength, int msgCursize, int blobLen,
                            const RelDefLimits& lim, bool frameFirst = false,
                            int oldestWaitTicks = 0, int maxWaitTicks = 0) {

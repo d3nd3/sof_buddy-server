@@ -239,13 +239,18 @@ leave no room for the snapshot, so stock skips that tick's frame. Normally
 that is fine — one missed frame, then resync. But during a long print flood
 it becomes continuous hitching for everyone.
 
-So by default the snapshot gets priority: a parcel bigger than the snapshot
-estimate (`maxDripBytes`, 692 bytes on MP) waits for a quieter tick instead
-of eating someone's frame. Small mail (chat, commands, setup) is unaffected
-— it always fits alongside the snapshot and flows as before. Big mail is
-*delayed, never stuck*: if the oldest waiting parcel has waited
+So by default the snapshot gets priority. `ReorderNetchan` runs at
+`Netchan_Transmit`, when the real snapshot length is known: the packet has
+8 header bytes + reliable blob + snapshot, so the largest reliable payload
+that still fits is `min(msgMaxsize, buffersize - 8 - snapshotLen)`. If the
+front queued parcel fits, it is sent with the snapshot (and consecutive
+parcels are packed too while they fit). If it does not fit, the snapshot is
+sent alone and the parcel stays queued. Small mail (chat, commands, setup)
+is unaffected — it always fits alongside the snapshot and flows as before.
+Big mail is *delayed, never stuck*: if the oldest waiting parcel has waited
 `_sofbuddy_reldef_max_drip_wait` ticks (default 10, about a second), it
-ships anyway and sacrifices that one frame. In short:
+ships anyway and sacrifices that one frame. `svc_layout` parcels bypass the
+wait and ship immediately. In short:
 
 - `1` (default): snapshot first — smooth game, big prints may arrive ~1 s later.
 - `0`: mail first — faster chat, frames may skip during floods.
@@ -273,47 +278,51 @@ previous map, or the client sits on the loading menu with no `begin`.
 
 #### For developers: `frame_first` mechanics (exact)
 
-Drip gate per blob, evaluated oldest-first in `RelDef_CanDrip`
-(`reliable_defer_logic.h`, called from `QueuePopWrite`):
+With `frame_first` on, `DripSlot` leaves queued parcels alone and
+`ReorderNetchan` decides at `Netchan_Transmit` time using the real snapshot
+length:
 
 ```
-drip  <=>  reliable_length == 0
-         && msgCursize + blobLen <= msgMaxsize
-         && ( !frameFirst
-              || msgCursize + blobLen <= maxDripBytes
-              || oldestWaitTicks >= maxDripWaitTicks )
+cap        = clamp(buffersize - 8 - snapshotLen, 0, msgMaxsize)
+pack       <=> front blob <= cap
+hold       <=> front blob > cap and wait < maxDripWaitTicks
+escape     <=> front blob > cap and wait >= maxDripWaitTicks
+               (send front alone; engine drops that one snapshot)
 ```
 
+- `snapshotLen` is the actual `length` argument of `Netchan_Transmit` for
+  this tick, so no estimate is involved: small snapshots let large parcels
+  through, and large snapshots hold parcels that would have displaced them.
+  `RelDef_FramePayloadLimit` (host-tested) owns this arithmetic.
+- When the front fits, consecutive queued parcels are packed into the same
+  reliable blob while the total stays within `cap`; the packet still keeps
+  the snapshot. Packing is FIFO and complete parcels only.
 - `oldestWaitTicks` is measured in server frames: every queued blob records
   `sv_framenum` (@ `0x203A1F30`) at enqueue time (`SlotQueue::enqueued`,
   parallel to `blobs`); wait = current `sv_framenum` − front enqueue frame,
   clamped at 0. Cost is one `int` per blob and one global read per drip
   attempt.
-- `maxDripBytes` is a standing estimate, not a measurement: the frame is
-  built *after* the drip (`SV_SendClientDatagram` runs later in the same
-  send pass), so its true size is unknowable at drip time. The estimate is
-  `buffersize − 8 − frameReserve` (692 B on MP); a blob under it leaves room
-   for a typical snapshot. `maxDripBytes` never overrides the hard staging
-   cap — a blob over `msgMaxsize` never drips, escape or not. (Degenerate
-   non-positive caps are ignored rather than blocking everything:
-   `msgMaxsize <= 0` skips the staging check, `maxDripBytes <= 0` skips the
-   frame-first check.)
-- `maxDripWaitTicks <= 0` disables the escape: an over-estimate blob is held
-  indefinitely while the lane is open. Not recommended; the default 10
-  (≈1 s at 10 ticks/s) bounds the worst-case chat delay instead.
-- **Head-of-line blocking is real:** the drip loop only ever looks at the
-  FIFO front. A held fat blob also holds every younger parcel behind it —
-  including small chat that would fit. The escape bound is what keeps this
-  from becoming a stall: at most `maxDripWaitTicks` ticks of full-queue
-  silence, then the fat blob ships (one skipped frame) and the line drains.
-- Untouched paths: connect handshake (rule 0 bypasses before any of this),
-  `one_per_tick` classification, and the unreliable lane. `frame_first`
-  only narrows the drip gate; when a fat blob is held, the snapshot may be
-  sent with current reliable staging temporarily removed and restored after
-  transmit. It never reorders, splits, or drops reliable mail.
-- Numeric example (MP, `maxDripBytes` 692): 259 B prints drip freely, several
-  per tick; a 1002 B print waits up to 10 ticks for a roomy moment, then
-  ships whole.
+- `maxDripWaitTicks <= 0` disables the escape: a blob that does not fit is
+  held indefinitely while snapshots keep flowing. Not recommended; the
+  default 10 (≈1 s at 10 ticks/s) bounds the worst-case chat delay instead.
+- **Head-of-line blocking is real:** only the FIFO front is considered. A
+  held blob also holds every younger parcel behind it — including small chat
+  that would fit. The escape bound keeps this from becoming a stall: at most
+  `maxDripWaitTicks` ticks of queue silence, then the front blob ships (one
+  skipped frame) and the line drains.
+- `svc_layout` parcels bypass the hold (the layout drives the scoreboard/menu
+  and must go out). When a parcel is held, newer reliable staging is kept
+  behind it and restored to the mailbox after the snapshot-only transmit.
+- Connect handshake (`cs_connected`), `one_per_tick` classification and the
+  unreliable lane are untouched. `_sofbuddy_reldef_frame_reserve` /
+  `maxDripBytes` remain as the legacy fixed estimate used by
+  `RelDef_CanDrip`/`QueuePopWrite` (and the `frame_first 0` path); the
+  default `frame_first 1` path uses the exact snapshot length above.
+- Numeric example (MP, 1400 B packet, 60 B snapshot): `cap` = 1332 B. A
+  1300 B parcel rides with the snapshot; a 1350 B parcel is held until
+  `max_drip_wait` ticks elapse, then ships alone. With a 500 B snapshot
+  `cap` = 892 B, so the 900 B parcel waits even though the 1300 B case above
+  fit a different snapshot.
 
 #### For developers: `one_per_tick` mechanics (exact)
 
@@ -368,8 +377,8 @@ when **`maxclients != 1.0`**. `NET_Config` @ `0x2004F2D0` writes
 | `buffersize` | **16384** | **1400** |
 | `msgMaxsize` (mailbox) | **16368** | **1384** |
 | `stagingReserve` (headroom) | **2046** | **256** |
-| `frameReserve` (newspaper space) | **8192** | **700** |
-| `maxDripBytes` (guidance only) | **8184** | **692** |
+| `frameReserve` (legacy estimate) | **8192** | **700** |
+| `maxDripBytes` (legacy estimate) | **8184** | **692** |
 
 MP uses the **small** buffer so each van stays near one Ethernet frame
 (~1500 MTU). A normal dedicated server (`maxclients` 4–16) is on the
@@ -383,11 +392,11 @@ maxDripBytes     = buffersize - 8 - frameReserve
 ```
 
 The **8-byte** header is the sequence + acknowledgement numbers on
-server→client mail. `maxDripBytes` is only an estimate of how much mail can
-ride along without squeezing the newspaper out. With `frame_first` on it
-**does** hold a parcel that would exceed that estimate, until
-`max_drip_wait` ticks have passed. It is not a reason to drop mail, and it
-does not apply while a player is still joining (that path never queues).
+server→client mail. `frame_first` uses the actual snapshot length at
+transmit time, not `maxDripBytes`; the legacy estimate remains for the
+`frame_first 0` path and the tested classification helper. Neither path
+is a reason to drop mail, and neither applies while a player is still
+joining (that path never queues).
 
 Per-player mailbox layout:
 
@@ -403,7 +412,7 @@ Per-player mailbox layout:
 |---------|---------|----------------------|
 | `_sofbuddy_reldef` | `1` | Master switch. `0` = drain queued mail in FIFO order, then return to stock behaviour. |
 | `_sofbuddy_reldef_reserve` | `256` | Mailbox headroom: how much space to always keep free. Raised automatically to `msgMaxsize/8` when that is bigger. |
-| `_sofbuddy_reldef_frame_reserve` | `0` | How much van space to save for the newspaper; `0` = half the packet. |
+| `_sofbuddy_reldef_frame_reserve` | `0` | Legacy fixed `maxDripBytes` estimate; `0` = half the packet. The default `frame_first 1` path sizes against the real snapshot instead. |
 | `_sofbuddy_reldef_one_per_tick` | `0` | **Leave this off.** Normally, small deliveries go straight to the mailbox with no waiting. Turning this on forces *every single delivery* — even a 1-byte hello — into a parcel first, one at a time. That slows everything down and used to scramble multi-part messages (a print's label arriving without its text). It exists only for diagnosing weird cases; it makes normal servers worse, not better. |
 | `_sofbuddy_reldef_max_queue` | `32` | Max parcels waiting per player; beyond that, new mail is dropped. |
 | `_sofbuddy_reldef_max_queue_bytes` | `262144` | Same cap in bytes (256 KiB). |

@@ -35,6 +35,13 @@ int main() {
     CHECK(mp.softCap == 700);
     CHECK(mp.maxDripBytes == 1400 - 8 - 700);
     CHECK(mp.stagingReserve == 256);
+    // Exact frame payload limit: wire header + blob + snapshot <= buffersize.
+    CHECK(RelDef_FramePayloadLimit(60, mp) == 1332);
+    CHECK(RelDef_FramePayloadLimit(0, mp) == 1384);
+    CHECK(RelDef_FramePayloadLimit(400, mp) == 992);
+    CHECK(RelDef_FramePayloadLimit(1392, mp) == 0);
+    CHECK(RelDef_FramePayloadLimit(5000, mp) == 0);
+    CHECK(RelDef_FramePayloadLimit(-10, mp) == 1384);
 
     {
         RelDefPolicy tick0 = p;

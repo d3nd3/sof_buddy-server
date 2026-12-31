@@ -131,10 +131,15 @@ int SlotFromPointer(void* ptr, unsigned offset) {
     if (delta % kClientStride)
         return -1;
     const int slot = static_cast<int>(delta / kClientStride) + 1;
-    return slot >= 1 && slot <= g.maxClients &&
-                   g.msgSb[slot - 1] == ptr
-               ? slot
-               : -1;
+    if (slot < 1 || slot > g.maxClients)
+        return -1;
+    // delta == 0 mod stride, so expected is the exact field at this slot.
+    // This works for both client message sizebufs and client netchans; the
+    // old g.msgSb comparison rejected every netchan pointer (different offset).
+    const void* expected = reinterpret_cast<const void*>(
+        static_cast<std::uintptr_t>(base) +
+        static_cast<std::uintptr_t>(slot - 1) * kClientStride);
+    return expected == ptr ? slot : -1;
 }
 
 int SlotFromMessage(void* sb) {
@@ -475,7 +480,12 @@ void DripSlot(int slot1) {
         now.assign(reinterpret_cast<std::uint8_t*>(raw),
                    reinterpret_cast<std::uint8_t*>(raw) + n);
     ClearMessageStaging(msg);
-    while (QueuePopWrite(slot1)) {
+    // Frame-first decisions need the real snapshot length, which is only
+    // known in Netchan_Transmit. Keep the queue untouched here when enabled;
+    // ReorderNetchan decides with the actual datagram size.
+    if (!g.policy.frameFirst) {
+        while (QueuePopWrite(slot1)) {
+        }
     }
     if (now.empty())
         return;
@@ -530,7 +540,7 @@ bool ReorderNetchan(int slot, void* netchan, int length, void* data,
     const int n = ReadInt(msg, kSzCursize);
     const int captureLen =
         g.captureSlot == slot ? static_cast<int>(g.capture.size()) : 0;
-    if (n <= 0 && captureLen <= 0)
+    if (n <= 0 && captureLen <= 0 && !g.policy.frameFirst)
         return false;
     char* raw = n > 0 ? *reinterpret_cast<char**>(msg + kSzData) : nullptr;
     if (n > 0 && !raw)
@@ -551,56 +561,126 @@ bool ReorderNetchan(int slot, void* netchan, int length, void* data,
         return false;
 
     const auto& older = q.blobs.front();
+    const int olderLen = static_cast<int>(older.size());
     const bool frameFirst =
         g.policy.frameFirst &&
-        !RelDef_HasLayout(older.data(), static_cast<int>(older.size()));
+        !RelDef_HasLayout(older.data(), olderLen);
     int wait = 0;
     if (!q.enqueued.empty()) {
         wait = EngineFramenum() - q.enqueued.front();
         if (wait < 0)
             wait = 0;
     }
-    if (!RelDef_CanDrip(0, 0, static_cast<int>(older.size()), g.limits, frameFirst,
-                        wait, g.policy.maxDripWaitTicks)) {
-        const bool frameHold =
-            frameFirst && g.limits.maxDripBytes > 0 &&
-            static_cast<int>(older.size()) > g.limits.maxDripBytes &&
-            (g.policy.maxDripWaitTicks <= 0 ||
-             wait < g.policy.maxDripWaitTicks);
-        if (!frameHold)
-            return false;
-        // Keep newer reliable bytes behind the held blob while allowing the
-        // snapshot itself through. Restore them after the transmit.
-        ClearMessageStaging(msg);
+
+    auto restoreCurrent = [&]() {
+        if (current.empty())
+            return;
+        ++g.bypass;
+        detour_SZ_Write::oSZ_Write(msg, current.data(),
+                                   static_cast<int>(current.size()));
+        --g.bypass;
+    };
+    auto clearCapture = [&]() {
         if (captureLen > 0) {
             g.capture.clear();
             g.captureSlot = 0;
         }
+    };
+    // Every actual engine transmit goes through emitTransmit so observers
+    // (server_demo packet capture) see the exact reliable increment + snapshot
+    // that this packet carries, including blobs ReorderNetchan moved into the
+    // mailbox just now.
+    auto emitTransmit = [&]() {
+        if (g_transmitObserver)
+            g_transmitObserver(netchan, length, data);
         original(netchan, length, data);
+    };
+
+    if (frameFirst) {
+        // Exact decision: the engine packet carries 8 header bytes + reliable
+        // blob + this tick's snapshot. If the blob fits beside the snapshot,
+        // send it now (and pack older queued blobs while they fit); otherwise
+        // hold it so the snapshot keeps flowing, with the starvation escape
+        // sacrificing one snapshot once the blob has waited long enough.
+        const int cap = RelDef_FramePayloadLimit(length, g.limits);
+        if (cap > 0 && olderLen <= cap) {
+            ClearMessageStaging(msg);
+            clearCapture();
+            ++g.bypass;
+            int packed = 0;
+            while (!q.blobs.empty()) {
+                const auto& b = q.blobs.front();
+                const int blen = static_cast<int>(b.size());
+                if (blen <= 0 || blen > cap - packed)
+                    break;
+                detour_SZ_Write::oSZ_Write(
+                    msg, const_cast<std::uint8_t*>(b.data()), blen);
+                packed += blen;
+                q.bytes -= blen;
+                q.blobs.pop_front();
+                q.enqueued.pop_front();
+                ++g.dripped;
+            }
+            --g.bypass;
+            emitTransmit();
+            ClearMessageStaging(msg);
+            restoreCurrent();
+            return true;
+        }
+        const int maxWait = g.policy.maxDripWaitTicks;
+        const bool escape = maxWait > 0 && wait >= maxWait;
+        if (!escape) {
+            // Keep newer reliable bytes behind the held blob while allowing
+            // the snapshot itself through. Restore them after the transmit.
+            ClearMessageStaging(msg);
+            clearCapture();
+            emitTransmit();
+            ClearMessageStaging(msg);
+            restoreCurrent();
+            return true;
+        }
+        if (olderLen > g.limits.msgMaxsize) {
+            ++g.dropped;
+            Buddy_DebugPrintf("reldef: drop oversized queued blob slot %d len %d\n",
+                              slot, olderLen);
+            q.bytes -= olderLen;
+            q.blobs.pop_front();
+            q.enqueued.pop_front();
+            return false;
+        }
+        // Escape: the blob cannot share this snapshot's packet; send it
+        // alone so reliable mail cannot starve forever.
         ClearMessageStaging(msg);
+        clearCapture();
         ++g.bypass;
         detour_SZ_Write::oSZ_Write(
-            msg, current.data(), static_cast<int>(current.size()));
+            msg, const_cast<std::uint8_t*>(older.data()), olderLen);
         --g.bypass;
+        emitTransmit();
+        ClearMessageStaging(msg);
+        restoreCurrent();
+        q.bytes -= olderLen;
+        q.blobs.pop_front();
+        q.enqueued.pop_front();
+        ++g.dripped;
         return true;
     }
+
+    if (!RelDef_CanDrip(0, 0, olderLen, g.limits, false, wait,
+                        g.policy.maxDripWaitTicks))
+        return false;
     ClearMessageStaging(msg);
-    if (captureLen > 0) {
-        g.capture.clear();
-        g.captureSlot = 0;
-    }
+    clearCapture();
     ++g.bypass;
     detour_SZ_Write::oSZ_Write(
-        msg, const_cast<std::uint8_t*>(older.data()), static_cast<int>(older.size()));
+        msg, const_cast<std::uint8_t*>(older.data()), olderLen);
     --g.bypass;
 
-    original(netchan, length, data);
+    emitTransmit();
 
     ClearMessageStaging(msg);
-    ++g.bypass;
-    detour_SZ_Write::oSZ_Write(msg, current.data(), static_cast<int>(current.size()));
-    --g.bypass;
-    q.bytes -= static_cast<int>(older.size());
+    restoreCurrent();
+    q.bytes -= olderLen;
     q.blobs.pop_front();
     q.enqueued.pop_front();
     ++g.dripped;
@@ -933,12 +1013,13 @@ void reldef_Netchan_Transmit(
     detour_Netchan_Transmit::tNetchan_Transmit original) {
     if (!original)
         return;
-    if (reldef_internal::g_transmitObserver)
-        reldef_internal::g_transmitObserver(netchan, length, data);
     const int slot = reldef_internal::SlotFromNetchan(netchan);
     if (!reldef_internal::g.ready || !reldef_internal::g.enabled ||
-        !reldef_internal::ReorderNetchan(slot, netchan, length, data, original))
+        !reldef_internal::ReorderNetchan(slot, netchan, length, data, original)) {
+        if (reldef_internal::g_transmitObserver)
+            reldef_internal::g_transmitObserver(netchan, length, data);
         original(netchan, length, data);
+    }
 }
 
 void reldef_MSG_WriteByte(void* sb, int c,
