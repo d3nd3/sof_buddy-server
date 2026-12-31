@@ -1,6 +1,6 @@
 # Native telemetry: hook and data map
 
-> **Status:** implemented as the experimental `telemetry` feature
+> **Status:** implemented as the unstable `telemetry` feature
 > (`src/features/telemetry/`). The lean profile is live: session/map
 > lifecycle, connect/disconnect, team change, map-end player stats,
 > per-weapon frags/deaths, and optional death, flag-capture, player-sample and
@@ -222,7 +222,7 @@ the Post subscriber silently stops running.
 
 ## Delivery phases
 
-1. **Lean lifecycle:** implemented in the experimental feature.
+1. **Lean lifecycle:** implemented in the unstable feature.
 2. **CTF:** implemented for captures, including the deciding cap. Recover/drop
    events are not emitted yet.
 3. **Combat:** implemented for `player_die` (death/suicide/teamkill, MOD

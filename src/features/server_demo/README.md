@@ -272,7 +272,7 @@ need the whole match.
 ## Verify in game
 
 ```bash
-./scripts/build.sh --profile experimental
+./scripts/build.sh --profile unstable
 ./scripts/cptosof
 # start the server, load a map, join, then in the server console:
 svdemo_start test
@@ -293,9 +293,9 @@ dumper below shows `end: stopped ...`.
 
 ## Production recording and database sync
 
-`server_demo` is in the **experimental** tier. A stable/unstable game DLL does
-not contain it until the feature is promoted. For a production server, build
-the experimental profile and enable automatic per-map recording in the server
+`server_demo` is in the **unstable** tier. A stable game DLL does not contain
+it until the feature is promoted. For a production server, build the unstable
+(or experimental) profile and enable automatic per-map recording in the server
 config:
 
 ```text

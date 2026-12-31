@@ -1,10 +1,10 @@
 # reliable_defer
 
-**Tier: experimental.** It replaces the reliable network-channel writers
+**Tier: unstable.** It replaces the reliable network-channel writers
 (`Netchan_Transmit`, `SZ_Write`, `MSG_Write*`), so packet burst/ordering
-behaviour is deliberately different from stock. Enabled only on the
-`experimental` branch; keep it off stable and unstable servers until it has
-had a long movement/network soak.
+behaviour is deliberately different from stock. Enabled on the `unstable` and
+`experimental` branches; keep it off stable servers until it has had a long
+movement/network soak.
 
 **The one-sentence version:** the server talks to each player through two
 channels — a *reliable mailbox* (chat, commands, setup data: everything that

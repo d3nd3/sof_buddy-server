@@ -81,7 +81,7 @@ public scoreboard scrubber. Historical matches without samples cannot be
 backfilled from this source.
 
 Cvars are read live, so changing the mask does not require a restart. The
-feature itself must be compiled into the DLL (experimental profile today).
+feature itself must be compiled into the DLL (unstable or experimental profile today).
 
 ## What is already always on
 
@@ -310,7 +310,7 @@ branch; the historical raw events can be replayed, so do not delete them.
 
 ## Safe test recipe
 
-1. Use an empty test server and the experimental DLL.
+1. Use an empty test server and the unstable (or experimental) DLL.
 2. Enable the desired mask. For accuracy use `events = 34` (`2 + 32`); for raw
    events use a small map and watch the spool size.
 3. Join with a real client, fire a known number of shots and take damage.

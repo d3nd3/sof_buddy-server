@@ -69,12 +69,13 @@ The code is shared; only the profile changes. `SOF_BUDDY_PROFILE=...` or
 | Tier | Meaning | Features |
 |---|---|---|
 | stable | Production-safe, well-scoped | `stufftext`, `print_guard`, `sv_tracktime`, `clsv_pipe`, `minigames`, `profiles`, `skinteam_quiet` |
-| unstable | Behaviour-changing, still moving | — (none currently) |
-| experimental | Deep engine/gameplay changes with unpredictable side effects | `cpu_optimizations`, `reliable_defer`, `ctf_spawn`, `server_demo`, `telemetry` |
+| unstable | Behaviour-changing, still moving | `cpu_optimizations`, `reliable_defer`, `ctf_spawn`, `server_demo`, `telemetry` |
+| experimental | Deep engine/gameplay changes with unpredictable side effects | — (none currently) |
 
-`experimental` is deliberately **disabled on master and unstable**. The
-`cpu_optimizations` bundle overrides the tick loop, command drain, allocator and
-socket paths; it is the usual suspect for movement glitches. Plan:
+`unstable` features are deliberately **disabled on master**; `experimental`
+features are also **disabled on unstable**. The `cpu_optimizations` bundle
+overrides the tick loop, command drain, allocator and socket paths; it is the
+usual suspect for movement glitches. Plan:
 [`src/features/cpu_optimizations/README.md`](src/features/cpu_optimizations/README.md)
 
 Each feature's description lives in `src/features/<name>/SUMMARY.md`. Print
@@ -114,7 +115,7 @@ every build with its full feature list and descriptions:
 The `cpu_optimizations` rows (`_sofbuddy_cpuopt`, `_sofbuddy_cmdpark*`,
 `_sofbuddy_tickpace`, `_sofbuddy_hashmap`, `_sofbuddy_cbuf_insert`,
 `_sofbuddy_zpool`), `_sofbuddy_custom_respawn`, `_sofbuddy_reldef`, and
-`_sofbuddy_svdemo*` only exist in **experimental** builds.
+`_sofbuddy_svdemo*` only exist in **unstable and experimental** builds.
 `_sofbuddy_example_enabled` never ships.
 
 `clamp_monitor` has no on/off switch — it is pure measurement and always

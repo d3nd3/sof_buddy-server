@@ -74,35 +74,35 @@ features:
     tier: stable
 
   # ---------------------------------------------------------------------------
-  # experimental
+  # unstable
   # ---------------------------------------------------------------------------
   # Replaces the tick loop, command drain, allocator and socket-buffer paths.
   # This is the feature most likely to cause movement glitches or timing
-  # regressions. Keep it off stable and unstable servers.
+  # regressions. Keep it off stable servers.
   cpu_optimizations:
-    tier: experimental
+    tier: unstable
 
   # Rewrites the reliable network channel (Netchan_Transmit, SZ_Write,
   # MSG_Write*). Changes packet burst behaviour; treat as unsafe until proven
-  # on the experimental server.
+  # by a long movement/network soak.
   reliable_defer:
-    tier: experimental
+    tier: unstable
 
   # Replaces CTF team-spawn selection using retail game offsets. Can desync on
   # a different oldgamex86.dll build.
   ctf_spawn:
-    tier: experimental
+    tier: unstable
 
   # Records each client's finished player_state_t (and player entity state)
   # into a versioned .sbd file. No gameplay changes; disk writes are buffered.
   server_demo:
-    tier: experimental
+    tier: unstable
 
   # Streams native lifecycle, map outcome, player match stats and optional
   # combat/flag/sample events to a bounded JSONL spool. No database or network
   # I/O runs on the game thread.
   telemetry:
-    tier: experimental
+    tier: unstable
 
   # ---------------------------------------------------------------------------
   # dev

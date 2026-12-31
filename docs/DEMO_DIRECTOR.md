@@ -17,7 +17,7 @@ The director has to be in the game as a spectator. `stufftext all svdemo_pov_nex
 
 Implemented in `src/features/server_demo/server_demo.cpp`, with `Com_Printf` added to its
 `hooks/pointers.json`, and documented in the feature README/SPEC. Build with
-`scripts/build.sh --profile experimental`. The tests in `tools/tests/server_demo` still pass.
+`scripts/build.sh --profile unstable` (or `--profile experimental`). The tests in `tools/tests/server_demo` still pass.
 
 Tried with two viewers: the second followed through ten switches in a row, its own keys did nothing, and both had their own camera again after `off`.
 

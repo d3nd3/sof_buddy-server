@@ -262,7 +262,7 @@ the full guid to disambiguate. Repeated failures from one slot are throttled
 
 ## Migration from `.func`
 
-1. Build with the `stable` or `experimental` profile (or set
+1. Build with the `stable`, `unstable`, or `experimental` profile (or set
    `profiles.enabled: true` in `src/features/features.yaml`), rebuild, deploy
    `gamex86.dll` as usual. `profiles` is tier `stable`, so it is in every
    profile.
