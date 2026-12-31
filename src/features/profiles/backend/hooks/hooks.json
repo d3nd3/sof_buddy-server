@@ -1,0 +1,8 @@
+[
+  {
+    "function": "SV_Frame",
+    "callback": "BackendProfiles_SvFramePost",
+    "phase": "Post",
+    "priority": 40
+  }
+]

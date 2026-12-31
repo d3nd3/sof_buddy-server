@@ -1,0 +1,8 @@
+[
+  {
+    "hook": "GameDllLoaded",
+    "callback": "BackendProfiles_OnGameDllLoaded",
+    "priority": 0,
+    "phase": "Post"
+  }
+]

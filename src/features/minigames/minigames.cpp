@@ -1583,14 +1583,17 @@ static bool MgGameLevel0Only(const char* gameId) {
 }
 
 // Server admins plus map admins (privilege 0 or 1): the upload-match
-// action row. The stats detail page itself is open to every tier.
+// action row. The profile detail page itself is open to every player.
 static bool MgGameLevel01Only(const char* gameId) {
     return gameId && SameNoCase(gameId, "mg_upload");
 }
 
 bool MgGameNeedsProfile(const char* gameId) {
+    // The backend profile page (mg_stats) is a public stats lookup keyed by
+    // the player's alias, not the local guid profile registry.
     return gameId && gameId[0] && !SameNoCase(gameId, "mg") &&
-           !SameNoCase(gameId, "mg_menu") && !SameNoCase(gameId, kMgScriptGameId);
+           !SameNoCase(gameId, "mg_menu") && !SameNoCase(gameId, "mg_stats") &&
+           !SameNoCase(gameId, kMgScriptGameId);
 }
 
 const MgGameOps* FindGame(const char* gameId) {

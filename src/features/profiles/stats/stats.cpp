@@ -11,8 +11,9 @@
 // ClientCommand) runs before spsv's own ClientCommand_HOOK, so
 // Stats_HandleClientCommand() wins. Admin chat falls through (returns false)
 // to the original sofplus dot-function; rejects consume (return true).
-// The mg_stats detail page is open to every signed-in tier. The restricted
-// mg_upload menu row (menuOnly + Level01Only, action-only, no page) fires
+// The mg_stats/profile page is open to every player by alias through the
+// sof-db-backend lookup cache. The restricted mg_upload menu row
+// (menuOnly + Level01Only, action-only, no page) fires
 // Stats_TriggerUpload on one +use tap, which queues the sofplus schedule
 // itself — taps are not client commands, so fallthrough cannot apply there.
 //
@@ -26,6 +27,8 @@
 
 #include "stats.h"
 #include "stats_logic.h"
+#include "../backend/backend.h"
+#include "../backend/backend_logic.h"
 #include "../cvar.h"
 #include "../../minigames/minigames_api.h"
 
@@ -619,54 +622,173 @@ bool WordMatches(const char* word, const char* name) {
 }
 
 // ---------------------------------------------------------------------------
-// Minigames detail page (mg_stats, menuOnly — every signed-in tier).
+// Minigames profile page (mg_stats, menuOnly — open to every player).
+// Reads the cached sof-db-backend alias lookup and lazily fetches the public
+// community-player detail only while this page is open.
 // ---------------------------------------------------------------------------
 bool g_registered = false;
 bool g_armed[kMgMaxSlots + 1] = {};
+
+std::string FormatPlaytime(long long seconds) {
+    char buf[32];
+    const long long mins = seconds > 0 ? seconds / 60 : 0;
+    if (mins >= 60)
+        std::snprintf(buf, sizeof(buf), "%lldh %02lldm", mins / 60, mins % 60);
+    else
+        std::snprintf(buf, sizeof(buf), "%lldm", mins);
+    return std::string(buf);
+}
 
 void PaintStats(int slot1, bool push) {
     if (slot1 < 1 || slot1 > kMgMaxSlots || !g_armed[slot1])
         return;
     MgCanvas c;
     MgCanvasClear(c);
-    MgCanvasPCenter(c, 320, 36, kMgPGreen, "PLAYER STATS");
-    char line[128];
-    std::string summary =
-        stats::FormatTotalsSummary(g_matches + g_seqBase, g_totals.Size());
-    std::snprintf(line, sizeof(line), "%s", summary.c_str());
-    MgCanvasPCenter(c, 320, 54, kMgPWhite, line);
-    if (g_pending.active)
-        std::snprintf(line, sizeof(line), "upload pending (map %s)", g_pending.map);
-    else
-        std::snprintf(line, sizeof(line), "no upload pending");
-    MgCanvasPCenter(c, 320, 72, kMgPYellow, line);
-    // Top rows by frags (up to 5) — live view of lifetime totals.
-    std::vector<std::pair<long long, stats::TotalsEntry>> rows;
-    for (const auto& kv : g_totals.Entries())
-        rows.push_back({kv.second.frags, kv.second});
-    for (std::size_t i = 0; i < rows.size(); ++i)
-        for (std::size_t j = i + 1; j < rows.size(); ++j)
-            if (rows[j].first > rows[i].first)
-                std::swap(rows[i], rows[j]);
-    int y = 96;
-    const std::size_t show = rows.size() < 5 ? rows.size() : 5;
-    for (std::size_t i = 0; i < show; ++i) {
-        std::string lifetime = stats::FormatLifetimeStats(rows[i].second.frags,
-                                                          rows[i].second.matches);
-        std::snprintf(line, sizeof(line), "%.14s - %s", rows[i].second.nick.c_str(),
-                      lifetime.c_str());
-        if (!MgCanvasPText(c, 24, y, kMgPWhite, line))
-            break;
-        y += 20;
+    MgCanvasPCenter(c, 320, 28, kMgPGreen, "SOF-DB PROFILE");
+    int y = 48;
+    char line[192];
+
+    char rawAlias[192] = {};
+    if (!BackendProfiles_SlotAlias(slot1 - 1, rawAlias, sizeof(rawAlias))) {
+        MgCanvasPCenter(c, 320, y, kMgPWhite, "no player alias yet");
+        MgPutLayoutCache(slot1, kStatsGameId, c);
+        if (push && MgMinigameTabOpen(slot1))
+            MgPushLayout(slot1, kStatsGameId, c);
+        return;
     }
-    if (!Profiles_SlotHideTips(slot1 - 1)) {
-        if (Profiles_IsLevel01Admin(slot1 - 1))
-            MgCanvasPCenter(c, 320, 284, kMgPGreen,
-                            "tap upload match in the list or type .upload_match");
-        else
-            MgCanvasPCenter(c, 320, 284, kMgPGreen,
-                            "ask a server or map admin for .upload_match");
+    const std::string aliasLabel = sofdb::SafeGameLabel(rawAlias, 24);
+
+    sofdb::LookupResult lookup;
+    bool ready = false;
+    bool pending = false;
+    BackendProfiles_SlotLookup(slot1 - 1, &lookup, &ready, &pending);
+    (void)pending;
+    std::string identity = aliasLabel;
+    if (ready && lookup.found && lookup.profile.present) {
+        const std::string canonical =
+            sofdb::SafeGameLabel(lookup.profile.display_name, 24);
+        if (!canonical.empty())
+            identity = canonical;
     }
+    if (ready && lookup.is_pro)
+        identity += " [PRO]";
+    MgCanvasPCenter(c, 320, y, (ready && lookup.is_pro) ? kMgPYellow : kMgPWhite,
+                    identity.c_str());
+    y += 18;
+
+    if (!ready) {
+        MgCanvasPCenter(c, 320, y, kMgPWhite,
+                        BackendProfiles_IsEnabled() ? "looking up player profile..."
+                                                    : "sof-db lookup disabled");
+        y += 18;
+    } else if (lookup.ambiguous) {
+        MgCanvasPCenter(c, 320, y, kMgPWhite, "alias is shared by multiple profiles");
+        y += 18;
+    } else if (!lookup.found || !lookup.profile.present) {
+        MgCanvasPCenter(c, 320, y, kMgPWhite, "no community profile for this alias");
+        y += 18;
+    } else {
+        const sofdb::LookupProfile& p = lookup.profile;
+        if (!lookup.is_pro) {
+            MgCanvasPCenter(c, 320, y, kMgPWhite,
+                            "community profile | no pro matches yet");
+            y += 18;
+            if (!p.skin.empty()) {
+                const std::string skin = sofdb::SafeGameLabel(p.skin, 24);
+                std::snprintf(line, sizeof(line), "skin: %s", skin.c_str());
+                MgCanvasPCenter(c, 320, y, kMgPWhite, line);
+                y += 18;
+            }
+        } else {
+            std::snprintf(line, sizeof(line), "%lld matches | %lld frags | %lld deaths",
+                          p.matches, p.frags, p.deaths);
+            MgCanvasPCenter(c, 320, y, kMgPWhite, line);
+            y += 18;
+            const std::string playtime = FormatPlaytime(p.playtime_sec);
+            if (p.has_kd) {
+                std::snprintf(line, sizeof(line), "K/D %.2f | %lld flags | %s", p.kd,
+                              p.flags_captured, playtime.c_str());
+            } else {
+                std::snprintf(line, sizeof(line), "K/D -- | %lld flags | %s",
+                              p.flags_captured, playtime.c_str());
+            }
+            MgCanvasPCenter(c, 320, y, kMgPWhite, line);
+            y += 18;
+            if (p.has_frags_per_min || p.has_deaths_per_min) {
+                std::snprintf(line, sizeof(line), "%.2f frags/min | %.2f deaths/min",
+                              p.has_frags_per_min ? p.frags_per_min : 0.0,
+                              p.has_deaths_per_min ? p.deaths_per_min : 0.0);
+                MgCanvasPCenter(c, 320, y, kMgPWhite, line);
+                y += 18;
+            }
+            if (!p.skin.empty()) {
+                const std::string skin = sofdb::SafeGameLabel(p.skin, 24);
+                std::snprintf(line, sizeof(line), "skin: %s", skin.c_str());
+                MgCanvasPCenter(c, 320, y, kMgPWhite, line);
+                y += 18;
+            }
+
+            sofdb::ProfileDetail detail;
+            bool detailReady = false;
+            bool detailPending = false;
+            BackendProfiles_SlotDetail(slot1 - 1, &detail, &detailReady, &detailPending);
+            if (!detailReady) {
+                MgCanvasPCenter(c, 320, y, kMgPWhite,
+                                detailPending ? "loading map/recent stats..."
+                                              : "map/recent stats unavailable");
+                y += 18;
+            } else if (!detail.found) {
+                MgCanvasPCenter(c, 320, y, kMgPWhite, "profile detail not found");
+                y += 18;
+            } else {
+                if (y > 146)
+                    y = 146;
+                MgCanvasPCenter(c, 320, y, kMgPGreen, "TOP MAPS");
+                y += 18;
+                const std::size_t mapShow =
+                    detail.map_stats.size() < 3 ? detail.map_stats.size() : 3;
+                for (std::size_t i = 0; i < mapShow; ++i) {
+                    const sofdb::MapStat& m = detail.map_stats[i];
+                    const std::string mapName = sofdb::SafeGameLabel(m.map_name, 18);
+                    if (m.has_kd && m.has_win_pct) {
+                        std::snprintf(line, sizeof(line),
+                                      "%s: %lldM %lldF %.2fKD %.0f%%", mapName.c_str(),
+                                      m.matches, m.frags, m.kd, m.win_pct);
+                    } else {
+                        std::snprintf(line, sizeof(line), "%s: %lldM %lldF",
+                                      mapName.c_str(), m.matches, m.frags);
+                    }
+                    MgCanvasPCenter(c, 320, y, kMgPWhite, line);
+                    y += 18;
+                }
+                if (mapShow == 0) {
+                    MgCanvasPCenter(c, 320, y, kMgPWhite, "(none)");
+                    y += 18;
+                }
+                MgCanvasPCenter(c, 320, y, kMgPGreen, "RECENT MATCHES");
+                y += 18;
+                const std::size_t recentShow =
+                    detail.recent_matches.size() < 3 ? detail.recent_matches.size() : 3;
+                for (std::size_t i = 0; i < recentShow; ++i) {
+                    const sofdb::RecentMatch& r = detail.recent_matches[i];
+                    const std::string mapName = sofdb::SafeGameLabel(r.map_name, 16);
+                    const std::string winner =
+                        sofdb::SafeGameLabel(r.winner_side, 6);
+                    std::snprintf(line, sizeof(line), "%s %s %lld-%lld | %lldF %lldD",
+                                  mapName.c_str(), winner.c_str(), r.blue_caps,
+                                  r.red_caps, r.frags, r.deaths);
+                    MgCanvasPCenter(c, 320, y, kMgPWhite, line);
+                    y += 18;
+                }
+                if (recentShow == 0) {
+                    MgCanvasPCenter(c, 320, y, kMgPWhite, "(none)");
+                    y += 18;
+                }
+            }
+        }
+    }
+    if (!Profiles_SlotHideTips(slot1 - 1))
+        MgCanvasPCenter(c, 320, 300, kMgPGreen, "stats via sof-db-backend");
     MgPutLayoutCache(slot1, kStatsGameId, c);
     if (push && MgMinigameTabOpen(slot1))
         MgPushLayout(slot1, kStatsGameId, c);
@@ -686,9 +808,8 @@ void SetArmed(int slot1, bool on) {
 }
 
 void OnStatsClientCmd(int slot1) {
-    // Detail page for every signed-in tier. The platform already enforces
-    // NeedsProfile before calling; the upload action lives on the separate
-    // restricted mg_upload row, not here.
+    // Public backend profile page for every player; the upload action lives
+    // on the separate restricted mg_upload row, not here.
     if (!MgEnabled() || slot1 < 1 || slot1 > kMgMaxSlots)
         return;
     const bool on = !g_armed[slot1] || !MgDisplayOwnedBy(slot1, kStatsGameId);
@@ -756,7 +877,7 @@ void StatsTryRegister() {
     if (!MgEnabled() || g_registered)
         return;
     static const MgGameOps kOps = {kStatsGameId, OnStatsClientCmd, nullptr, OnStatsSessionEnd,
-                                   "per-player match stats", "stats", true};
+                                   "sof-db player profile", "profile", true};
     if (!MgRegisterGame(&kOps)) {
         PrintOut(PRINT_BAD, "[stats] MgRegisterGame failed\n");
         return;
@@ -930,10 +1051,6 @@ void stats_ResetSlot(int slot1) {
 void stats_MaintainForSlot(int slot1) {
     if (slot1 < 1 || slot1 > kMgMaxSlots || !g_armed[slot1])
         return;
-    if (!Profiles_SlotActive(slot1 - 1)) {
-        SetArmed(slot1, false);
-        return;
-    }
     if (!MgEnabled() || !MgMinigameTabOpen(slot1))
         return;
     if (MgDisplayTakenByOther(slot1, kStatsGameId))

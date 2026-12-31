@@ -55,6 +55,8 @@ extern "C" void Clsv_Shutdown(void);
 #endif
 #ifdef SOF_FEATURE_PROFILES
 extern "C" void Profiles_Shutdown(void);
+extern "C" void BackendProfiles_Shutdown(void);
+extern "C" void BackendProfiles_ShutdownDetach(void);
 #endif
 #ifdef SOF_FEATURE_RELIABLE_DEFER
 extern "C" void RelDef_Shutdown(void);
@@ -92,6 +94,9 @@ static void __cdecl ShimGameShutdown()
 	g_stockGameShutdown = nullptr;
 	if (ge && ge->Shutdown == &ShimGameShutdown)
 		ge->Shutdown = stock;
+#ifdef SOF_FEATURE_PROFILES
+	BackendProfiles_Shutdown();
+#endif
 #ifdef SOF_FEATURE_SERVER_DEMO
 	ServerDemo_Shutdown();
 #endif
@@ -523,6 +528,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID)
 		Minigames_Shutdown();
 #endif
 #ifdef SOF_FEATURE_PROFILES
+		BackendProfiles_ShutdownDetach();
 		Profiles_Shutdown();
 #endif
 #ifdef SOF_FEATURE_RELIABLE_DEFER

@@ -73,9 +73,10 @@ detour (wired in `DllMain` detach).
 | `_sofbuddy_cmds_enable` | `1` | Offer server-side and player-command viewers (`cmds_show`/`cmds_list` admin). See `commands/README.md`. |
 
 **Menu** (`.mg`): two stacked pages — `mg` scoreboard (root) + `mg_menu` list.
-Default is the **scoreboard view** (`mg`) — centered `SIGNED IN` (profile
-count + signed-in rows, room left to grow into per-player stats) with a
-single footer entry `> minigames`, selected by default. Tap and release
+Default is the **scoreboard view** (`mg`) — centered `PLAYERS` (active slots
+with cached sof-db-backend alias lookup `[PRO]` badges and career totals,
+plus a player/pro count) with a single footer entry `> minigames`, selected
+by default. Tap and release
 `+use` there to push the **minigame list** (`mg_menu`, centered `MINIGAMES`
 + desc + rows) via `MgNavigateForward`, so hold `+use` + `+moveleft`
 (`MgNavigateBack`) pops back to the scoreboard. In the list, hold `+use` +
@@ -95,9 +96,9 @@ bounded navigation stack. The controls are shown at the top of both views
 in the same alternate instruction font used by the main-scoreboard
 minigame hint.
 Level-0 admins see the server-side command, cvar, and lagometer pages.
-Level-0 and level-1 (map) admins see the upload-match action row. The stats
-detail page is open to every signed-in profile. Admin roles are managed by
-the profiles feature.
+Level-0 and level-1 (map) admins see the upload-match action row. The
+`profile` detail page is open to every player via the sof-db-backend alias
+lookup. Admin roles are managed by the profiles feature.
 
 **Settings**: the personal settings page has two rows (`+forward` / `+back`
 to move, tap `+use` to toggle): `Hide Tips: no/yes` and `Switch default

@@ -1,4 +1,13 @@
-# profiles — persistent player identity
+# profiles — admin roster + sof-db public player lookup
+
+Public player identity and career statistics now come from `sof-db-backend`
+(see `backend/README.md`). When a player joins or changes alias, the server
+caches an exact `GET /v1/public/player-lookup?alias=<name>` result; the
+scoreboard shows pro badges and career totals from that response, and the
+`profile` menu page lazily fetches the community-player map/recent detail via
+its relative `api_url`. Local GUID registry entries are retained only for
+server/map admin privileges, login/sign-out, menu preferences, gamepark
+transfer and the legacy admin-vouched match upload.
 
 Profiles stores a server-minted guid in the client's `team_red_blue`
 userinfo value. The guid survives reconnects and team changes, while the
@@ -8,15 +17,15 @@ Privilege values:
 
 | Value | Meaning | Current menu access |
 |---:|---|---|
-| `0` | server admin | server-side commands and cvars, lagometer, stats page, upload match |
-| `1` | map admin | stats page, upload match, gamepark transfer on `.rcon map` |
-| `2` | normal user | player pages, stats page |
+| `0` | server admin | server-side commands and cvars, lagometer, upload match |
+| `1` | map admin | upload match, gamepark transfer on `.rcon map` |
+| `2` | normal user | player pages |
 
 Only privilege `0` opens the server-side command and cvar pages and the
 lagometer. Privilege `0` and `1` see the upload-match row, may issue
 `.upload_match` / `.cancel_upload`, and trigger the gamepark transfer. The
-stats detail page is open to every signed-in profile. An unsigned slot has
-no privilege and is never treated as an admin.
+backend `profile` page is open to every player by alias, signed in or not.
+An unsigned slot has no privilege and is never treated as an admin.
 
 ## Identification and repair
 
@@ -222,6 +231,9 @@ the full guid to disambiguate. Repeated failures from one slot are throttled
 |---|---|---|
 | `_sofbuddy_profiles` | `1` | master enable (`0` = stock, hooks pass through) |
 | `_sofbuddy_profiles_stufftext` | `1` | `1` = stuff the fix; `0` = print `run: stufftext …` instead (manual) |
+| `_sofbuddy_sofdb` | `1` | master switch for outbound sof-db-backend player lookups (`0` = cache/cvars only) |
+| `_sofbuddy_sofdb_url` | `https://sof1stats.servequake.com` | sof-db-backend public API base URL |
+| `_sofbuddy_sofdb_cache_sec` | `60` | alias/profile cache TTL and ETag revalidation age (5–3600 s) |
 
 **Gauges** (read-only `NOSET` outputs):
 

@@ -1,15 +1,15 @@
-// .mg opens the scoreboard view (mg) by default (SIGNED IN + footer entry).
-// Tap +use on the footer pushes the centered minigame list (mg_menu) so
-// hold +use + moveleft pops back here via the nav stack.
+// .mg opens the scoreboard view (mg) by default (players + footer entry).
+// Player rows and career totals come from the sof-db-backend public alias
+// lookup cache. Tap +use on the footer pushes the minigame list (mg_menu).
 // .mg list prints that same list.
 
 #include "menu.h"
 
 #include "buddy_import.h"
 #include "log.h"
+#include "../../profiles/backend/backend.h"
+#include "../../profiles/backend/backend_logic.h"
 #include "../../profiles/cvar.h"
-#include "../../profiles/stats/stats.h"
-#include "../../profiles/stats/stats_logic.h"
 
 #include <cstdio>
 #include <cstring>
@@ -51,7 +51,7 @@ bool Level0Only(const char* command) {
 }
 
 // Server admins plus map admins (privilege 0 or 1): the upload-match
-// action row. The stats detail page itself is open to every tier.
+// action row. The profile detail page itself is open to every player.
 bool Level01Only(const char* command) {
     return command && !std::strcmp(command, "mg_upload");
 }
@@ -202,126 +202,124 @@ int LandingLiveFrags(int slot1) {
     return static_cast<int>(stats[kMenuStatFrags]);
 }
 
-struct SignedInRow {
-    char nickname[16];
-    char slotName[16];
-    const char* nicknameColor;
-    int liveFrags = 0;          // this map's score
-    long long matches = 0;      // lifetime recorded matches
-    long long totalFrags = 0;   // lifetime recorded frags
-    bool hasLifetime = false;   // lifetime numbers present (stats on + recorded)
+struct PlayerRow {
+    char alias[20];
+    int liveFrags = 0;
+    bool ready = false;
+    bool found = false;
+    bool ambiguous = false;
+    bool isPro = false;
+    long long matches = 0;
+    long long frags = 0;
+    long long deaths = 0;
+    bool hasKd = false;
+    double kd = 0.0;
+    bool overflow = false;
 };
 
-const char* SignedInNicknameColor(int slot0) {
-    const int privilege = Profiles_SlotPrivilege(slot0);
-    return privilege == 0 ? kMgPPurple : privilege == 1 ? kMgPCyan : kMgPGreen;
-}
-
-bool RenderSignedInRow(MgCanvas& c, int x, int y, const SignedInRow& row) {
-    if (!row.slotName[0])
-        return MgCanvasPCenter(c, x, y, row.nicknameColor, row.nickname);
-    // Identity plus main stats, same vocabulary as the mg_stats detail page:
-    // "nick [as live] - 12 frags | 3 matches | 145 total". The " as live"
-    // part is dropped when the live name equals the nickname (common case).
-    // Width math counts visible chars only (color codes are zero-width).
-    char statsText[64];
-    if (row.hasLifetime) {
-        std::string s = stats::FormatLandingStats(row.liveFrags, row.totalFrags, row.matches);
-        std::snprintf(statsText, sizeof(statsText), "%s", s.c_str());
-    } else {
-        std::snprintf(statsText, sizeof(statsText), "%d frags", row.liveFrags);
-    }
-    const bool showLive = row.slotName[0] &&
-                          std::strcmp(row.nickname, row.slotName) != 0;
+bool RenderPlayerRow(MgCanvas& c, int x, int y, const PlayerRow& row) {
+    if (row.overflow)
+        return MgCanvasPCenter(c, x, y, kMgPWhite, "...");
     char text[192];
-    int visible = 0;
-    if (showLive) {
-        std::snprintf(text, sizeof(text), "%s%s%s as %s - %s", row.nicknameColor,
-                      row.nickname, kMgPWhite, row.slotName, statsText);
-        visible = static_cast<int>(std::strlen(row.nickname)) + 4 +
-                  static_cast<int>(std::strlen(row.slotName)) + 3 +
-                  static_cast<int>(std::strlen(statsText));
+    const char* color = row.isPro ? kMgPYellow : kMgPWhite;
+    if (row.ready && row.isPro) {
+        char statsText[96];
+        if (row.hasKd)
+            std::snprintf(statsText, sizeof(statsText), "%lldM | %lldF | %.2f KD",
+                          row.matches, row.frags, row.kd);
+        else
+            std::snprintf(statsText, sizeof(statsText), "%lldM | %lldF", row.matches,
+                          row.frags);
+        std::snprintf(text, sizeof(text), "[PRO] %s - %s", row.alias, statsText);
+    } else if (row.ready && row.ambiguous) {
+        std::snprintf(text, sizeof(text), "%s - ambiguous alias", row.alias);
+    } else if (row.ready && row.found) {
+        std::snprintf(text, sizeof(text), "%s - profile, no pro matches", row.alias);
+    } else if (row.ready) {
+        std::snprintf(text, sizeof(text), "%s - %d frags", row.alias, row.liveFrags);
     } else {
-        std::snprintf(text, sizeof(text), "%s%s%s - %s", row.nicknameColor, row.nickname,
-                      kMgPWhite, statsText);
-        visible = static_cast<int>(std::strlen(row.nickname)) + 3 +
-                  static_cast<int>(std::strlen(statsText));
+        std::snprintf(text, sizeof(text), "%s - %d frags", row.alias, row.liveFrags);
     }
-    const int left = x - (visible * 8) / 2;
-    return MgCanvasPText(c, left, y, nullptr, text);
+    return MgCanvasPCenter(c, x, y, color, text);
 }
 
-constexpr int kMaxProfilesShown = 8;
+constexpr int kMaxPlayersShown = 8;
 
-// Fills who[0..cap) and returns total signed-in profiles; shown count via outShown.
-int CollectSignedIn(SignedInRow* who, int cap, int* outShown) {
+// Fills who[0..cap) and returns active player count; pro count via outPro.
+int CollectPlayers(PlayerRow* who, int cap, int* outShown, int* outPro) {
     int wn = 0;
-    int totalProfiles = 0;
-    for (int i = 0; i < kMgMaxSlots; ++i) {
-        int slot0 = 0;
-        char nick[16];
-        char slotName[16];
-        if (!Profiles_SignedInAt(i, &slot0, nick, static_cast<int>(sizeof(nick)), slotName,
-                                 static_cast<int>(sizeof(slotName))))
-            break;
-        ++totalProfiles;
-        if (who && wn < cap && wn < kMaxProfilesShown) {
-            std::snprintf(who[wn].nickname, sizeof(who[wn].nickname), "%.14s", nick);
-            std::snprintf(who[wn].slotName, sizeof(who[wn].slotName), "%.14s", slotName);
-            who[wn].nicknameColor = SignedInNicknameColor(slot0);
+    int totalPlayers = 0;
+    int proPlayers = 0;
+    for (int slot0 = 0; slot0 < kMgMaxSlots; ++slot0) {
+        char rawAlias[192] = {};
+        if (!BackendProfiles_SlotAlias(slot0, rawAlias, sizeof(rawAlias)))
+            continue;
+        ++totalPlayers;
+        sofdb::LookupResult lookup;
+        bool ready = false;
+        bool pending = false;
+        BackendProfiles_SlotLookup(slot0, &lookup, &ready, &pending);
+        if (ready && lookup.is_pro)
+            ++proPlayers;
+        if (who && wn < cap && wn < kMaxPlayersShown) {
+            const std::string label = sofdb::SafeGameLabel(rawAlias, 16);
+            std::snprintf(who[wn].alias, sizeof(who[wn].alias), "%s",
+                          label.empty() ? "?" : label.c_str());
             who[wn].liveFrags = LandingLiveFrags(slot0 + 1);
-            who[wn].hasLifetime =
-                Stats_LifetimeForSlot(slot0, &who[wn].matches, &who[wn].totalFrags);
+            who[wn].ready = ready;
+            who[wn].found = lookup.found;
+            who[wn].ambiguous = lookup.ambiguous;
+            who[wn].isPro = lookup.is_pro;
+            if (ready && lookup.profile.present) {
+                who[wn].matches = lookup.profile.matches;
+                who[wn].frags = lookup.profile.frags;
+                who[wn].deaths = lookup.profile.deaths;
+                who[wn].hasKd = lookup.profile.has_kd;
+                who[wn].kd = lookup.profile.kd;
+            }
             ++wn;
         }
     }
-    if (totalProfiles > wn && who && wn < cap) {
-        std::snprintf(who[wn].nickname, sizeof(who[wn].nickname), "...");
-        who[wn].slotName[0] = '\0';
-        who[wn].nicknameColor = kMgPWhite;
+    if (totalPlayers > wn && who && wn < cap) {
+        who[wn] = PlayerRow();
+        who[wn].overflow = true;
         ++wn;
     }
     if (outShown)
         *outShown = wn;
-    return totalProfiles;
+    if (outPro)
+        *outPro = proPlayers;
+    return totalPlayers;
 }
 
 void RenderScoreboard(int slot1, MgCanvas& c) {
     MgCanvasClear(c);
-    SignedInRow who[kMaxProfilesShown + 1] = {};
+    PlayerRow who[kMaxPlayersShown + 1] = {};
     int wn = 0;
-    const int totalProfiles = CollectSignedIn(
-        who, static_cast<int>(sizeof(who) / sizeof(who[0])), &wn);
+    int proPlayers = 0;
+    const int totalPlayers = CollectPlayers(
+        who, static_cast<int>(sizeof(who) / sizeof(who[0])), &wn, &proPlayers);
 
-    long long sumMatches = 0, sumPlayers = 0;
-    const bool showSummary = Stats_IsEnabled();
-    if (showSummary)
-        Stats_Summary(&sumMatches, &sumPlayers);
-    const int lines = 2 + 1 + (showSummary ? 1 : 0) + (wn > 0 ? wn : 1) + 1 + 1;
+    const int lines = 2 + 1 + (wn > 0 ? wn : 1) + 1 + 1;
     const int panelTop = ColumnTop(lines) - kPanelLift;
 
     int y = panelTop;
-    RenderPanelHead(c, kCenterX, y, "SIGNED IN");
-    char count[32];
-    if (totalProfiles == 1)
-        std::snprintf(count, sizeof(count), "1 profile active");
+    RenderPanelHead(c, kCenterX, y, "PLAYERS");
+    char count[64];
+    if (proPlayers > 0)
+        std::snprintf(count, sizeof(count), "%d players | %d pro", totalPlayers, proPlayers);
+    else if (totalPlayers == 1)
+        std::snprintf(count, sizeof(count), "1 player");
     else
-        std::snprintf(count, sizeof(count), "%d profiles active", totalProfiles);
+        std::snprintf(count, sizeof(count), "%d players", totalPlayers);
     MgCanvasPCenter(c, kCenterX, y, kMgPYellow, count);
     y += kMenuLine;
-    if (showSummary) {
-        std::string summary = stats::FormatTotalsSummary(sumMatches, sumPlayers);
-        char summaryLine[96];
-        std::snprintf(summaryLine, sizeof(summaryLine), "%s", summary.c_str());
-        MgCanvasPCenter(c, kCenterX, y, kMgPWhite, summaryLine);
-        y += kMenuLine;
-    }
     if (wn == 0) {
         MgCanvasPCenter(c, kCenterX, y, kMgPWhite, "(none)");
         y += kMenuLine;
     } else {
         for (int i = 0; i < wn; ++i) {
-            if (!RenderSignedInRow(c, kCenterX, y, who[i]))
+            if (!RenderPlayerRow(c, kCenterX, y, who[i]))
                 break;
             y += kMenuLine;
         }

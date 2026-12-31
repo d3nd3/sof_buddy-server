@@ -186,6 +186,7 @@ target_link_libraries(gamex86 PRIVATE
     comdlg32
     advapi32
     ws2_32
+    winhttp
 )
 
 target_link_options(gamex86 PRIVATE

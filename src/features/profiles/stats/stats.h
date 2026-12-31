@@ -15,12 +15,12 @@ void stats_OnGameDllLoaded(void* gameExport);
 /// change. Cheap: one bool + one float read when idle.
 void stats_SvFramePost(int msec);
 
-/// Ensure the mg_stats menu page is registered (idempotent). Called from the
-/// minigames ClientCommand path and GameDllLoaded, like other pages.
+/// Ensure the mg_stats profile menu page is registered (idempotent). Called
+/// from the minigames ClientCommand path and GameDllLoaded, like other pages.
 void stats_EnsureRegistered();
 
-/// Per-frame maintenance: closes the stats page when the slot loses its
-/// admin profile (mirrors cmds/cvars pages). Called from MaintainLayoutClient.
+/// Per-frame maintenance for the public backend profile page (mg_stats).
+/// Called from MaintainLayoutClient.
 void stats_MaintainForSlot(int slot1);
 void stats_ResetSlot(int slot1);
 

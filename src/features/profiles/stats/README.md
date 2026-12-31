@@ -105,14 +105,20 @@ the scale where an index helps.
 
 ## Menu visibility
 
-- `stats` detail page (`menuOnly`, every signed-in tier): lifetime totals,
-  pending state, and a privilege-aware hint. Same row vocabulary as the
-  landing (`145 frags | 3 matches`), widened with top-5 scope.
+- `profile` page (`mg_stats`, `menuOnly`, open to every player): public
+  sof-db-backend alias lookup result — canonical identity, `[PRO]` badge,
+  career totals/rates, skin, and lazily fetched `api_url` map/recent-match
+  detail. It does not require a local GUID profile. The `.mg` landing shows
+  the same cached pro badges/career totals for every active slot.
 - `upload match` action row (`menuOnly`, `Level01Only`, no page): server and
   map admins see it (cyan marker, like the `[MapAdmin]` tag); regular
   profiles never see it (`menu.cpp` + `MgGameLevel01Only` gating). One +use
   tap fires the upload — selecting it runs the trigger and navigation rolls
   back to the list, so there is no submenu in between.
+
+The legacy per-GUID `totals.cfg`/`matches.log` files are still maintained by
+admin-vouched uploads and `stats_list`/`stats_status`, but public menu stats
+and profile display use the backend lookup cache.
 
 ## Commands / cvars
 
@@ -168,7 +174,8 @@ Gauges (read-only `NOSET`):
   pages; `MgGameLevel01Only` includes `mg_upload` (`MgGameLevel0Only` keeps
   `mg_cmds` / `mg_cvars` / `mg_lag`, which are server-admin only).
 - `menu.cpp`: `Level01Only` includes `mg_upload`; `Level0Only` includes
-  `mg_lag`. `mg_stats` is tier-2 (everyone signed-in).
+  `mg_lag`. `mg_stats` is open to every player by alias (exempt from the
+  local-profile requirement).
 - `profiles/cvar.h`: new `Profiles_SlotGuid` / `Profiles_SlotNickname`
   accessors (same-DLL seam, no duplicated slot state).
 - Pure logic in `stats_logic.h` (host-testable, no engine calls).
