@@ -589,16 +589,21 @@ master, fast-forward the other refs instead of maintaining separate feature
 lists:
 
 ```bash
-git branch -f unstable master
-git branch -f experimental master
-git push origin master unstable experimental
+scripts/sync-branches.sh
 ```
 
-`scripts/deploy-branches.sh` has no options: it fetches origin, builds each
-branch in a temporary worktree with the matching profile, backs up and uploads
-the DLLs, verifies the remote checksums, restarts the per-server services
-(`sof_winserver1.service`, `sof_winserver2.service`, `sof_winserver3.service`),
-and removes the temporary worktrees on exit.
+`scripts/sync-branches.sh` fast-forwards local `unstable` and `experimental`
+to `master` (refusing a non-fast-forward move), pushes all three, and verifies
+the origin refs; pass `--no-push` for a local-only sync. Both CI and
+`scripts/deploy-branches.sh` refuse to build/deploy if the three branches do
+not resolve to the same commit.
+
+`scripts/deploy-branches.sh` has no options: it fetches origin, checks that
+the three branches are on one commit, builds each branch in a temporary
+worktree with the matching profile, backs up and uploads the DLLs, verifies
+the remote checksums, restarts the per-server services (`sof_winserver1.service`,
+`sof_winserver2.service`, `sof_winserver3.service`), and removes the temporary
+worktrees on exit.
 It refuses a branch that predates the tier/profile system, because such a
 branch would silently ignore `SOF_BUDDY_PROFILE` and deploy the old default
 feature set.

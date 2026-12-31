@@ -6,12 +6,16 @@
 #   unstable     -> winserver2/Base/gamex86.dll  (stable + unstable)
 #   experimental -> winserver3/Base/gamex86.dll  (all features)
 #
+# The three branches must point at the same commit; branch names only select
+# upload targets and feature profiles, not different code.
+#
 # There are no options. Running this script:
 #   1. fetches origin,
-#   2. builds each branch in a temporary detached worktree,
-#   3. backs up the current DLL and uploads the new one,
-#   4. verifies the remote checksum,
-#   5. restarts sof_winserver1.service, sof_winserver2.service, and
+#   2. checks that master/unstable/experimental resolve to one commit,
+#   3. builds each branch in a temporary detached worktree,
+#   4. backs up the current DLL and uploads the new one,
+#   5. verifies the remote checksum,
+#   6. restarts sof_winserver1.service, sof_winserver2.service, and
 #      sof_winserver3.service.
 #
 # The detached worktrees are removed when the script exits. Build output stays
@@ -74,9 +78,10 @@ usage() {
   cat <<'EOF'
 Usage: scripts/deploy-branches.sh
 
-Fetches origin, builds master/unstable/experimental, backs up and uploads each
-gamex86.dll to the matching winserver directory, then restarts
-sof_winserver1.service, sof_winserver2.service, and sof_winserver3.service.
+Fetches origin, verifies master/unstable/experimental point at the same commit,
+builds each profile, backs up and uploads each gamex86.dll to the matching
+winserver directory, then restarts sof_winserver1.service,
+sof_winserver2.service, and sof_winserver3.service.
 EOF
   exit "${1:-1}"
 }
@@ -141,6 +146,7 @@ git worktree prune
 sel_branches=()
 sel_servers=()
 sel_refs=()
+sel_hashes=()
 sel_commits=()
 sel_subjects=()
 missing=()
@@ -173,6 +179,7 @@ for i in "${!BRANCHES[@]}"; do
   sel_branches+=("$branch")
   sel_servers+=("$server")
   sel_refs+=("$ref")
+  sel_hashes+=("$(git rev-parse --verify "$ref^{commit}")")
   sel_commits+=("$(git rev-parse --short=12 "$ref^{commit}")")
   sel_subjects+=("$(git log -1 --format=%s "$ref")")
 done
@@ -180,6 +187,15 @@ done
 if (( ${#missing[@]} > 0 )); then
   die "missing branch(es): ${missing[*]} (create and push them first)"
 fi
+
+shared_commit="${sel_hashes[0]}"
+shared_branch="${sel_branches[0]}"
+shared_short="${sel_commits[0]}"
+for i in "${!sel_branches[@]}"; do
+  if [[ "${sel_hashes[$i]}" != "$shared_commit" ]]; then
+    die "deployment branches are out of sync: ${sel_branches[$i]} (${sel_commits[$i]}) != ${shared_branch} (${shared_short}); run scripts/sync-branches.sh from master first"
+  fi
+done
 
 command -v cmake >/dev/null 2>&1 || die "cmake not found"
 command -v i686-w64-mingw32-g++ >/dev/null 2>&1 \
