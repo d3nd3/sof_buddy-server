@@ -27,6 +27,7 @@
 #include "../cmdtext_parking/cmdpark.h"
 
 #include "buddy_import.h"
+#include "buddy_module.h"
 #include "log.h"
 
 #if defined(_MSC_VER)
@@ -77,14 +78,6 @@ bool MappedCode(const void* p) {
     if (VirtualQuery(p, &mbi, sizeof(mbi)) == 0 || mbi.State != MEM_COMMIT)
         return false;
     return !(mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD));
-}
-
-HMODULE SleepGateExeMod() {
-    if (HMODULE h = GetModuleHandleA("SoF.exe"))
-        return h;
-    if (HMODULE h = GetModuleHandleA("SoF-spsv.exe"))
-        return h;
-    return GetModuleHandleA(nullptr);
 }
 
 bool Readable(const void* p, std::size_t n) {
@@ -157,7 +150,7 @@ void WINAPI SleepGate(DWORD ms) {
 }  // namespace
 
 void* SleepGate_WinMainSleepRet() {
-    HMODULE exe = SleepGateExeMod();
+    HMODULE exe = Buddy_EngineModule();
     if (!exe)
         return nullptr;
     return reinterpret_cast<char*>(exe) + kRvaWinMainSleepRet;
@@ -207,7 +200,7 @@ bool SleepGate_ShouldSkip(DWORD ms, void* retaddr) {
 void SleepGate_Install() {
     if (g_installed)
         return;
-    HMODULE exe = SleepGateExeMod();
+    HMODULE exe = Buddy_EngineModule();
     if (!exe) {
         PrintOut(PRINT_BAD, "[tick_pacing] sleep gate: engine module not found - off\n");
         return;

@@ -5,20 +5,13 @@
 
 #include <cstddef>
 #include <windows.h>
+#include "buddy_module.h"
 
 namespace qpctimer {
 namespace {
 
 EngineGlobals g_engine;
 bool g_resolved = false;
-
-HMODULE ExeMod() {
-    if (HMODULE h = GetModuleHandleA("SoF.exe"))
-        return h;
-    if (HMODULE h = GetModuleHandleA("SoF-spsv.exe"))
-        return h;
-    return GetModuleHandleA(nullptr);
-}
 
 bool IsSafeMemoryBlock(const void* ptr, std::size_t size) {
     auto addr = reinterpret_cast<std::uintptr_t>(ptr);
@@ -52,7 +45,7 @@ bool EngineReady() {
         return g_engine.curtime != nullptr;
     g_resolved = true;
 
-    HMODULE exe = ExeMod();
+    HMODULE exe = Buddy_EngineModule();
     if (!exe || !IsValidModuleRva(exe, kRvaCurtime, sizeof(std::uint32_t))) {
         PrintOut(PRINT_BAD, "[qpc_timer] engine globals not resolvable - feature disabled\n");
         return false;

@@ -1,4 +1,5 @@
 #include "tick_gate.h"
+#include "buddy_module.h"
 
 #include <cstdint>
 #include <windows.h>
@@ -9,21 +10,13 @@ namespace {
 // Shared .text/.data layout of SoF.exe and SoF-spsv.exe (base 0x20000000).
 constexpr unsigned kRvaSvFramenum = 0x3A1F30;
 
-HMODULE ExeMod() {
-    if (HMODULE h = GetModuleHandleA("SoF.exe"))
-        return h;
-    if (HMODULE h = GetModuleHandleA("SoF-spsv.exe"))
-        return h;
-    return nullptr;
-}
-
 volatile int* ResolveFramenum() {
     static bool resolved = false;
     static volatile int* ptr = nullptr;
     if (resolved)
         return ptr;
     resolved = true;
-    HMODULE h = ExeMod();
+    HMODULE h = Buddy_EngineModule();
     if (!h)
         return nullptr;
     void* addr = reinterpret_cast<char*>(h) + kRvaSvFramenum;

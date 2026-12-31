@@ -7,6 +7,7 @@
 
 #include "buddy_clock.h"
 #include "buddy_import.h"
+#include "buddy_module.h"
 #include "log.h"
 #include "../minigames_api.h"
 
@@ -193,30 +194,22 @@ static bool LagSkipFramenum(int framenum) {
     return false;
 }
 
-static HMODULE ExeMod() {
-    if (HMODULE h = GetModuleHandleA("SoF.exe"))
-        return h;
-    if (HMODULE h = GetModuleHandleA("SoF-spsv.exe"))
-        return h;
-    return GetModuleHandleA(nullptr);
-}
-
 static volatile std::uint32_t* SvTime() {
-    HMODULE h = ExeMod();
+    HMODULE h = Buddy_EngineModule();
     if (!h)
         return nullptr;
     return reinterpret_cast<volatile std::uint32_t*>(reinterpret_cast<char*>(h) + kRvaSvTime);
 }
 
 static volatile std::uint32_t* SvsRealtime() {
-    HMODULE h = ExeMod();
+    HMODULE h = Buddy_EngineModule();
     if (!h)
         return nullptr;
     return reinterpret_cast<volatile std::uint32_t*>(reinterpret_cast<char*>(h) + kRvaSvsRealtime);
 }
 
 static volatile std::int32_t* SvFramenum() {
-    HMODULE h = ExeMod();
+    HMODULE h = Buddy_EngineModule();
     if (!h)
         return nullptr;
     return reinterpret_cast<volatile std::int32_t*>(reinterpret_cast<char*>(h) + kRvaSvFramenum);

@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <cstring>
 #include <windows.h>
+#include "buddy_module.h"
 
 extern "C" {
 extern void* hl_t_varvalue_found;
@@ -67,18 +68,6 @@ std::uint8_t   g_patch[kSiteCount][kMaxSiteLen];
 unsigned char* g_base = nullptr;
 bool           g_installed = false;
 
-/** The engine image. The dedicated server ships under several names
- *  (SoF-spsv.exe, sof-spsv16.exe, ...), and in every case the engine *is* the
- *  process image, so the unnamed handle is the reliable answer; the named
- *  lookups only make the common cases obvious in a debugger. */
-HMODULE EngineModule() {
-    if (HMODULE h = GetModuleHandleA("SoF.exe"))
-        return h;
-    if (HMODULE h = GetModuleHandleA("SoF-spsv.exe"))
-        return h;
-    return GetModuleHandleA(nullptr);
-}
-
 /** True when [rva, rva+len) is inside the module's mapped image. */
 bool RvaInImage(HMODULE mod, unsigned rva, unsigned len) {
     const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(mod);
@@ -130,7 +119,7 @@ bool Install() {
     if (g_installed)
         return true;
 
-    HMODULE mod = EngineModule();
+    HMODULE mod = Buddy_EngineModule();
     if (!mod) {
         PrintOut(PRINT_BAD, "[hash_lookup] engine module not found - disabled\n");
         return false;

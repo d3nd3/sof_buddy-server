@@ -2,6 +2,7 @@
 
 #include "generated_engine_pointers.h"
 #include "log.h"
+#include "buddy_module.h"
 
 #include <cstring>
 #include <windows.h>
@@ -37,16 +38,8 @@ inline bool IsExec(const void* ptr) {
     return (mbi.Protect & exec) != 0;
 }
 
-HMODULE SofExe() {
-    if (HMODULE h = GetModuleHandleA("SoF.exe"))
-        return h;
-    if (HMODULE h = GetModuleHandleA("SoF-spsv.exe"))
-        return h;
-    return GetModuleHandleA(nullptr);
-}
-
 void** CmdFunctionsHead() {
-    HMODULE h = SofExe();
+    HMODULE h = Buddy_EngineModule();
     if (!h)
         return nullptr;
     return reinterpret_cast<void**>(reinterpret_cast<char*>(h) + kRvaCmdFunctions);

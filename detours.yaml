@@ -33,8 +33,9 @@ functions:
   # → if (sv_time < svs_realtime) { "sv highclamp"; svs_realtime = sv_time; }
 
   # --- engine frame loop (tick_pacing) -------------------------------------
-  # Absolute addresses on purpose: SofExe RVA resolution goes through
-  # GetModuleHandleA("SoF.exe"), which is NULL on a SoF-spsv.exe server.
+  # Absolute addresses keep the engine offsets explicit; when RVA resolution is
+  # needed, SofExe module lookup uses Buddy_EngineModule(), which accepts both
+  # SoF.exe and SoF-spsv.exe via a cached lookup.
   #
   # WinMain @0x20066300:  Sleep(1) -> PeekMessage pump -> spin until
   #   (Sys_Milliseconds() - oldtime) >= 1 -> Qcommon_frame(msec) -> oldtime=newtime

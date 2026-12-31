@@ -42,6 +42,7 @@
 #endif
 
 #include "buddy_import.h"
+#include "buddy_module.h"
 #include "generated_detours.h"
 #include "generated_engine_pointers.h"
 #include "log.h"
@@ -437,6 +438,7 @@ struct PlaybackState {
 
 PlaybackState g_play;
 int g_pov_slot1[kMaxClients + 1] = {};  // per-viewer POV (1-based slot, 0 = auto)
+int g_director_slot1 = 0;               // live viewer controlling all cameras, 0 = off
 bool g_useHeld[kMaxClients + 1] = {};
 unsigned char g_povSwitchPending[kMaxClients + 1] = {};
 
@@ -459,13 +461,6 @@ unsigned long g_packet_drops = 0;
 // ---------------------------------------------------------------------------
 // Memory / module validation (same helpers as the other server features).
 // ---------------------------------------------------------------------------
-HMODULE ExeMod() {
-    if (HMODULE h = GetModuleHandleA("SoF.exe"))
-        return h;
-    if (HMODULE h = GetModuleHandleA("SoF-spsv.exe"))
-        return h;
-    return nullptr;
-}
 
 HMODULE GameMod() {
     if (g_gameModule)
@@ -652,7 +647,7 @@ bool EngineClientSpawned(int slot0, bool* known) {
         *known = false;
     if (slot0 < 0 || slot0 >= kMaxClients)
         return false;
-    HMODULE h = ExeMod();
+    HMODULE h = Buddy_EngineModule();
     if (!IsValidModuleRva(h, kRvaSvsClients, sizeof(void*)))
         return false;
     char* clients = *reinterpret_cast<char**>(
@@ -671,7 +666,7 @@ bool EngineClientSpawned(int slot0, bool* known) {
 int SlotFromEngineClient(void* client) {
     if (!client)
         return 0;
-    HMODULE h = ExeMod();
+    HMODULE h = Buddy_EngineModule();
     if (!IsValidModuleRva(h, kRvaSvsClients, sizeof(void*)))
         return 0;
     char* clients = *reinterpret_cast<char**>(
@@ -938,7 +933,7 @@ bool AppendChunk(const std::vector<std::uint8_t>& chunk) {
 }
 
 void WriteConfigStringsToRecording() {
-    HMODULE exe = ExeMod();
+    HMODULE exe = Buddy_EngineModule();
     if (!IsValidModuleRva(exe, kRvaConfigStrings, kConfigStringSize)) {
         Buddy_DebugPrintf("[svdemo] configstrings unavailable; map assets unresolved\n");
         return;
@@ -1377,11 +1372,12 @@ void UnloadDemo() {
     g_play.pending_map.clear();
     g_play.pending_from_map.clear();
     g_play.pending_from_explicit = false;
+    g_director_slot1 = 0;
     ClearPovInputState();
 }
 
 void LogConfigstringCheck() {
-    HMODULE exe = ExeMod();
+    HMODULE exe = Buddy_EngineModule();
     if (!IsValidModuleRva(exe, kRvaConfigStrings, kConfigStringSize))
         return;
     char* base = reinterpret_cast<char*>(exe) + kRvaConfigStrings;
@@ -1472,6 +1468,51 @@ char* EdictForSlot(int slot1) {
         return nullptr;
     return edicts + static_cast<unsigned>(slot1) *
                         static_cast<unsigned>(EdictStride());
+}
+
+void ConsolePrintf(const char* fmt, ...) {
+    char buf[512];
+    va_list ap;
+    va_start(ap, fmt);
+    std::vsnprintf(buf, sizeof(buf), fmt, ap);
+    va_end(ap);
+    buf[sizeof(buf) - 1] = '\0';
+    SOF_EP_Com_Printf("%s", buf);
+}
+
+std::string LiveSlotName(int slot1) {
+    void* client = ClientForEnt(EdictForSlot(slot1));
+    if (!client)
+        return std::string();
+    return FixedString(static_cast<const char*>(client) + kClientNetnameOfs, 16);
+}
+
+bool SlotIsSpectator(int slot1) {
+    if (slot1 < 1 || slot1 > MaxClients())
+        return false;
+    bool engineKnown = false;
+    const bool spawned = EngineClientSpawned(slot1 - 1, &engineKnown);
+    if (engineKnown && !spawned)
+        return false;
+    void* client = ClientForEnt(EdictForSlot(slot1));
+    if (!client)
+        return false;
+    std::int32_t connected = 0;
+    if (ReadIntAt(client, kClientPersConnectedOfs, &connected) && connected == 0)
+        return false;
+    return ClientIsSpectator(client);
+}
+
+bool EnsureDirectorAlive() {
+    if (g_director_slot1 <= 0)
+        return false;
+    if (SlotIsSpectator(g_director_slot1))
+        return true;
+    const int player = g_director_slot1 - 1;
+    g_director_slot1 = 0;
+    ConsolePrintf("[svdemo] director (player %d) left; every viewer has their own camera again\n",
+                   player);
+    return false;
 }
 
 // Stamp every recorded slot's ghost body + player state at the playhead.
@@ -1570,15 +1611,15 @@ void StampCamera(void* ent) {
     if (!client || viewer_slot < 1 || viewer_slot > kMaxClients)
         return;
     const int entry_idx = PlayheadEntryIndex();
-    int pov_slot = g_pov_slot1[viewer_slot];
-    if (pov_slot < 1)
-        pov_slot = AutoPovSlot(entry_idx);
+    const int owner_slot =
+        g_director_slot1 > 0 ? g_director_slot1 : viewer_slot;
+    int pov_slot = ViewerPovSlot(owner_slot);
     if (pov_slot < 1)
         return;
     svdemo::ClientFrame cf;
-    if (!FindPovFrame(entry_idx, pov_slot, cf) && pov_slot != viewer_slot) {
-        // Explicit POV absent recently: fall back to own slot, then auto.
-        if (!FindPovFrame(entry_idx, viewer_slot, cf))
+    if (!FindPovFrame(entry_idx, pov_slot, cf) && pov_slot != owner_slot) {
+        // Explicit POV absent recently: fall back to the camera owner's slot.
+        if (!FindPovFrame(entry_idx, owner_slot, cf))
             return;
     }
     char* dst = static_cast<char*>(client);
@@ -1602,6 +1643,8 @@ void ApplyPovButtonSwitches(void* ent) {
     if (pending == 0)
         return;
     g_povSwitchPending[slot] = 0;
+    if (g_director_slot1 > 0 && slot != g_director_slot1)
+        return;
     for (unsigned char i = 0; i < pending; ++i)
         CycleViewerPov(slot, 1);
 }
@@ -1611,6 +1654,7 @@ void ApplyPovButtonSwitches(void* ent) {
 bool PlaybackPost(void* ent) {
     if (!g_play.active)
         return false;
+    EnsureDirectorAlive();
     const std::uint32_t tf = LevelFrame();
     if (!g_play.tick_init || tf != g_play.last_tick_frame) {
         if (g_play.tick_init && g_play.playing && tf > g_play.last_tick_frame &&
@@ -1805,7 +1849,7 @@ void SweepExports() {
 int Slot0FromNetchan(void* netchan) {
     if (!netchan)
         return -1;
-    HMODULE exe = ExeMod();
+    HMODULE exe = Buddy_EngineModule();
     if (!IsValidModuleRva(exe, kRvaSvsClients, sizeof(void*)))
         return -1;
     char* clients = *reinterpret_cast<char**>(
@@ -1830,7 +1874,7 @@ void PacketTransmitObserver(void* netchan, int length, void* data) {
     const int slot0 = Slot0FromNetchan(netchan);
     if (slot0 < 0)
         return;
-    HMODULE exe = ExeMod();
+    HMODULE exe = Buddy_EngineModule();
     char* clients = *reinterpret_cast<char**>(
         reinterpret_cast<char*>(exe) + kRvaSvsClients);
     char* cl = clients + static_cast<unsigned>(slot0) * kEngineClientStride;
@@ -2125,6 +2169,15 @@ bool DemomapClientCommand(void* ent, const std::vector<std::string>& args) {
         ClientReply(ent, "[svdemo] demomap is not playing (svdemo_list, then svdemo_pick <name>)\n");
         return true;
     }
+    EnsureDirectorAlive();
+    const bool controlsCamera = isSession || verb == "svdemo_pov" ||
+                                verb == "svdemo_pov_next" ||
+                                verb == "svdemo_pov_prev";
+    if (g_director_slot1 > 0 && viewer_slot != g_director_slot1 &&
+        controlsCamera) {
+        ClientReply(ent, "[svdemo] the director has the camera\n");
+        return true;
+    }
     const std::uint32_t cur_frame =
         g_play.idx.frames[static_cast<std::size_t>(PlayheadEntryIndex())].frame;
 
@@ -2201,7 +2254,9 @@ bool DemomapClientCommand(void* ent, const std::vector<std::string>& args) {
                         LatestRosterName(slot, cur_frame).c_str(), slot);
         }
     } else if (verb == "svdemo_now") {
-        const int pov = ViewerPovSlot(viewer_slot);
+        const int owner_slot =
+            g_director_slot1 > 0 ? g_director_slot1 : viewer_slot;
+        const int pov = ViewerPovSlot(owner_slot);
         ClientReply(ent,
                     "[svdemo] %s @ %s / %s, %s, speed %.2g, POV %s (slot %d)\n",
                     g_play.name.c_str(),
@@ -2218,8 +2273,11 @@ bool DemomapClientCommand(void* ent, const std::vector<std::string>& args) {
         int pov = 0;
         if (!arg.empty())
             pov = ResolvePovArg(arg, cur_frame);
-        if (pov < 1)
-            pov = ViewerPovSlot(viewer_slot);
+        if (pov < 1) {
+            const int owner_slot =
+                g_director_slot1 > 0 ? g_director_slot1 : viewer_slot;
+            pov = ViewerPovSlot(owner_slot);
+        }
         if (pov < 1) {
             ClientReply(ent, "[svdemo] no POV player to export\n");
             return true;
@@ -2238,7 +2296,7 @@ bool DemomapClientCommand(void* ent, const std::vector<std::string>& args) {
 // Commands.
 // ---------------------------------------------------------------------------
 void** CmdFunctionsHead() {
-    HMODULE h = ExeMod();
+    HMODULE h = Buddy_EngineModule();
     if (!IsValidModuleRva(h, kRvaCmdFunctions, sizeof(void*)))
         return nullptr;
     return reinterpret_cast<void**>(reinterpret_cast<char*>(h) + kRvaCmdFunctions);
@@ -2295,6 +2353,7 @@ extern "C" void __cdecl svdemo_Flush_f();
 extern "C" void __cdecl svdemo_Roster_f();
 extern "C" void __cdecl svdemo_Demomap_f();
 extern "C" void __cdecl svdemo_DemomapStop_f();
+extern "C" void __cdecl svdemo_Director_f();
 
 void ServerDemo_OnGameDllLoaded(void* gameExport) {
     g_gameExport = gameExport;
@@ -2333,6 +2392,7 @@ void ServerDemo_OnGameDllLoaded(void* gameExport) {
     InstallCommand("svdemo_roster", reinterpret_cast<void*>(&svdemo_Roster_f));
     InstallCommand("svdemo_demomap", reinterpret_cast<void*>(&svdemo_Demomap_f));
     InstallCommand("svdemo_demomap_stop", reinterpret_cast<void*>(&svdemo_DemomapStop_f));
+    InstallCommand("svdemo_director", reinterpret_cast<void*>(&svdemo_Director_f));
 #ifdef SOF_FEATURE_RELIABLE_DEFER
     RelDef_SetTransmitObserver(&PacketTransmitObserver);
 #endif
@@ -2468,6 +2528,8 @@ void ServerDemo_ClientThinkPre(void*& client, void*& cmd) {
         static_cast<const char*>(cmd) + kUcmdButtonsOfs);
     if (!svdemo::UsePressed(buttons, &g_useHeld[slot]))
         return;
+    if (g_director_slot1 > 0 && slot != g_director_slot1)
+        return;
 #ifdef SOF_FEATURE_MINIGAMES
     if (MgMinigameTabOpen(slot))
         return;
@@ -2583,6 +2645,63 @@ extern "C" void __cdecl svdemo_Demomap_f() {
 extern "C" void __cdecl svdemo_DemomapStop_f() {
     StopDemomap();
     Buddy_DebugPrintf("[svdemo] demomap stopped\n");
+}
+
+extern "C" void __cdecl svdemo_Director_f() {
+    if (!detour_Cmd_Argc::oCmd_Argc)
+        return;
+    const int argc = SOF_EP_Cmd_Argc();
+    if (!g_play.active) {
+        ConsolePrintf("[svdemo] demomap is not playing\n");
+        return;
+    }
+    EnsureDirectorAlive();
+    if (argc < 2) {
+        if (g_director_slot1 <= 0) {
+            ConsolePrintf("[svdemo] director: off\n");
+        } else {
+            const int player = g_director_slot1 - 1;
+            const std::string name = LiveSlotName(g_director_slot1);
+            if (!name.empty())
+                ConsolePrintf("[svdemo] director: player %d (%s)\n", player,
+                              name.c_str());
+            else
+                ConsolePrintf("[svdemo] director: player %d\n", player);
+        }
+        return;
+    }
+    const char* arg =
+        detour_Cmd_Argv::oCmd_Argv ? SOF_EP_Cmd_Argv(1) : nullptr;
+    if (!arg || !arg[0]) {
+        ConsolePrintf("[svdemo] usage: svdemo_director <status#|off>\n");
+        return;
+    }
+    if (_stricmp(arg, "off") == 0) {
+        g_director_slot1 = 0;
+        ConsolePrintf("[svdemo] director: off\n");
+        return;
+    }
+    char* end = nullptr;
+    const long player = std::strtol(arg, &end, 10);
+    if (!end || end == arg || *end != '\0' || player < 0 ||
+        player >= MaxClients()) {
+        ConsolePrintf("[svdemo] usage: svdemo_director <status#|off> (0-%d)\n",
+                      MaxClients() - 1);
+        return;
+    }
+    const int slot1 = static_cast<int>(player) + 1;
+    if (!SlotIsSpectator(slot1)) {
+        ConsolePrintf("[svdemo] player %ld must be in the game as a spectator\n",
+                      player);
+        return;
+    }
+    g_director_slot1 = slot1;
+    const std::string name = LiveSlotName(slot1);
+    if (!name.empty())
+        ConsolePrintf("[svdemo] director: player %ld (%s)\n", player,
+                      name.c_str());
+    else
+        ConsolePrintf("[svdemo] director: player %ld\n", player);
 }
 
 bool ServerDemo_HandleClientCommand(void* ent, int /*slot1*/, const char* cmd, int splitN,

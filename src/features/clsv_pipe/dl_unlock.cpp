@@ -33,6 +33,7 @@
 #include <cstdio>
 #include <cstring>
 #include <windows.h>
+#include "buddy_module.h"
 
 namespace {
 
@@ -103,14 +104,6 @@ HMODULE SpsvMod() {
     return GetModuleHandleA("SPSV.DLL");
 }
 
-HMODULE ExeMod() {
-    if (HMODULE h = GetModuleHandleA("SoF.exe"))
-        return h;
-    if (HMODULE h = GetModuleHandleA("SoF-spsv.exe"))
-        return h;
-    return GetModuleHandleA(nullptr);
-}
-
 bool IsValidModuleRva(HMODULE h, unsigned rva, unsigned size) {
     if (!h || size == 0 || !IsSafeMemoryBlock(h, sizeof(IMAGE_DOS_HEADER)))
         return false;
@@ -178,7 +171,7 @@ int g_ghoulIndex = 0;
 unsigned long g_ghoulErrMs = 0;
 
 char* SvConfigstrings() {
-    HMODULE h = ExeMod();
+    HMODULE h = Buddy_EngineModule();
     if (!h || !IsValidModuleRva(h, kRvaSvConfigstrings, kMaxQpath))
         return nullptr;
     char* base = reinterpret_cast<char*>(h) + kRvaSvConfigstrings;
@@ -243,7 +236,7 @@ void GhoulEnsureRegistered() {
              dlunlock::kPipePath, idx, g_lastMap);
 }
 
-bool InstallNow() {    HMODULE eng = ExeMod();
+bool InstallNow() {    HMODULE eng = Buddy_EngineModule();
     if (!eng || !IsValidModuleRva(eng, kRvaDownloadSlot, sizeof(void*))) {
         PrintOut(PRINT_BAD, "[pipe_dl] install skipped: engine download slot unreadable\n");
         return false;

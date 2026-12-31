@@ -24,6 +24,7 @@
 #include "../../minigames/minigames_api.h"
 
 #include "buddy_import.h"
+#include "buddy_module.h"
 #include "generated_detours.h"
 #include "generated_engine_pointers.h"
 #include "log.h"
@@ -88,16 +89,6 @@ bool InfoKeyReady() {
            !IsBadReadPtr(reinterpret_cast<void*>(detour_Info_ValueForKey::oInfo_ValueForKey), 1);
 }
 
-HMODULE ExeMod() {
-    // Resolve the engine by name, not via GetModuleHandleA(nullptr), which
-    // would hand back whatever executable hosts the process.
-    if (HMODULE h = GetModuleHandleA("SoF.exe"))
-        return h;
-    if (HMODULE h = GetModuleHandleA("SoF-spsv.exe"))
-        return h;
-    return nullptr;
-}
-
 bool IsValidModuleRva(HMODULE h, unsigned rva, unsigned size) {
     if (!h || size == 0 || !Readable(h, sizeof(IMAGE_DOS_HEADER)))
         return false;
@@ -122,7 +113,7 @@ bool SlotBareIp(int slot1, char* out, int cap) {
     out[0] = '\0';
     if (slot1 < 1 || slot1 > kMgMaxSlots)
         return false;
-    HMODULE h = ExeMod();
+    HMODULE h = Buddy_EngineModule();
     if (!h || !IsValidModuleRva(h, kRvaSvsClients, sizeof(void*)))
         return false;
     const char* base = reinterpret_cast<const char*>(h);
@@ -458,16 +449,9 @@ void DoTransfer() {
 // ---------------------------------------------------------------------------
 // Console command registration (repoint-safe, same as profiles/stats).
 // ---------------------------------------------------------------------------
-HMODULE ExeModForCmd() {
-    if (HMODULE h = GetModuleHandleA("SoF.exe"))
-        return h;
-    if (HMODULE h = GetModuleHandleA("SoF-spsv.exe"))
-        return h;
-    return GetModuleHandleA(nullptr);
-}
 
 void** CmdFunctionsHead() {
-    HMODULE h = ExeModForCmd();
+    HMODULE h = Buddy_EngineModule();
     if (!h)
         return nullptr;
     constexpr unsigned kRvaCmdFunctions = 0x241840;

@@ -12,6 +12,7 @@
 #include <cstring>
 
 #include "buddy_import.h"
+#include "buddy_module.h"
 #include "detours.h"
 #include "engfuncs.h"
 #include "generated_detours.h"
@@ -440,9 +441,7 @@ static bool ShimOwnsPointer(const void* p)
 
 static void RemoveShimCommands()
 {
-	HMODULE exe = GetModuleHandleA("SoF.exe");
-	if (!exe)
-		exe = GetModuleHandleA("SoF-spsv.exe");
+	HMODULE exe = Buddy_EngineModule();
 	if (!exe)
 		return;
 

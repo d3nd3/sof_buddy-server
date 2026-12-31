@@ -2,6 +2,7 @@
 // pool logic stays free of <windows.h> and can be exercised host-side.
 
 #include "zpool.h"
+#include "buddy_module.h"
 #include "engine.h"
 
 #include <cstddef>
@@ -10,17 +11,6 @@
 
 namespace zpool {
 namespace {
-
-HMODULE EngineModule() {
-    // The dedicated server ships under several names, and in every case the
-    // engine *is* the process image - so the unnamed handle is the reliable
-    // answer; the named lookups just make the common cases obvious.
-    if (HMODULE h = GetModuleHandleA("SoF.exe"))
-        return h;
-    if (HMODULE h = GetModuleHandleA("SoF-spsv.exe"))
-        return h;
-    return GetModuleHandleA(nullptr);
-}
 
 bool IsSafeMemoryBlock(const void* ptr, std::size_t size) {
     auto addr = reinterpret_cast<std::uintptr_t>(ptr);
@@ -54,7 +44,7 @@ bool IsValidModuleRva(HMODULE h, unsigned rva, unsigned size) {
 }  // namespace
 
 bool Bind() {
-    HMODULE mod = EngineModule();
+    HMODULE mod = Buddy_EngineModule();
     if (!mod)
         return false;
     // Validate every engine global before BindAt dereferences it. zpool is

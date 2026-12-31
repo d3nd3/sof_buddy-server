@@ -43,6 +43,7 @@
 #include <cstdio>
 
 #include <windows.h>
+#include "buddy_module.h"
 
 namespace recvbuf {
 namespace {
@@ -54,14 +55,6 @@ namespace {
 // debugger.
 constexpr unsigned kRvaIpSockets = 0x390118;
 constexpr int kIpSocketSlots = 2;
-
-HMODULE EngineModule() {
-    if (HMODULE h = GetModuleHandleA("SoF.exe"))
-        return h;
-    if (HMODULE h = GetModuleHandleA("SoF-spsv.exe"))
-        return h;
-    return GetModuleHandleA(nullptr);
-}
 
 bool IsSafeMemoryBlock(const void* ptr, std::size_t size) {
     auto addr = reinterpret_cast<std::uintptr_t>(ptr);
@@ -118,7 +111,7 @@ int SweepOpenSockets() {
     const int want = RequestedBytes();
     if (want <= 0)
         return 0;
-    HMODULE exe = EngineModule();
+    HMODULE exe = Buddy_EngineModule();
     if (!exe)
         return 0;
     if (!IsValidModuleRva(exe, kRvaIpSockets,

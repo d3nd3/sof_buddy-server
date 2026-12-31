@@ -4,6 +4,7 @@
 #include <unordered_map>
 #include "detours.h"
 #include "DetourXS/detourxs.h"
+#include "buddy_module.h"
 #include "log.h"
 
 #define DETOUR_TYPE_JMP 0
@@ -31,6 +32,10 @@ bool IsMemoryWritable(const void* ptr, size_t size) {
 
 void* GetModuleBase(const char* moduleName)
 {
+    if (moduleName &&
+        (std::strcmp(moduleName, "SoF.exe") == 0 ||
+         std::strcmp(moduleName, "SoF-spsv.exe") == 0))
+        return reinterpret_cast<void*>(Buddy_EngineModule());
     return reinterpret_cast<void*>(GetModuleHandleA(moduleName));
 }
 

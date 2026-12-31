@@ -33,6 +33,7 @@
 #include "../../minigames/minigames_api.h"
 
 #include "buddy_import.h"
+#include "buddy_module.h"
 #include "generated_detours.h"
 #include "generated_engine_pointers.h"
 #include "log.h"
@@ -901,16 +902,8 @@ void** CmdFunctionsHead();
 void* FindCmdNode(const char* name);
 void InstallCommand(const char* name, void* fn);
 
-HMODULE ExeModForCmd() {
-    if (HMODULE h = GetModuleHandleA("SoF.exe"))
-        return h;
-    if (HMODULE h = GetModuleHandleA("SoF-spsv.exe"))
-        return h;
-    return GetModuleHandleA(nullptr);
-}
-
 void** CmdFunctionsHead() {
-    HMODULE h = ExeModForCmd();
+    HMODULE h = Buddy_EngineModule();
     if (!h)
         return nullptr;
     constexpr unsigned kRvaCmdFunctions = 0x241840;

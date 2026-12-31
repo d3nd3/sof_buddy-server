@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <cstring>
 #include <windows.h>
+#include "buddy_module.h"
 
 namespace {
 
@@ -355,9 +356,7 @@ using remove_index_fn = void (*)(const char*, int, int);
 bool Buddy_RemoveIndex(const char* path, int start, int max_count) {
     if (!path || !path[0] || start < 0 || max_count <= 0)
         return false;
-    HMODULE h = GetModuleHandleA("SoF.exe");
-    if (!h)
-        h = GetModuleHandleA("SoF-spsv.exe");
+    HMODULE h = Buddy_EngineModule();
     if (!h)
         return false;
     auto f = reinterpret_cast<remove_index_fn>(reinterpret_cast<char*>(h) + kRvaSvRemoveIndex);

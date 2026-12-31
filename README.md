@@ -421,6 +421,7 @@ svdemo_status           file, map, frame range, bytes, client-frames
 svdemo_mark <text...>   insert a highlight at the current frame
 svdemo_flush            flush the 64 KiB buffer now
 svdemo_roster           re-emit every slot's roster entry next tick
+svdemo_director [N|off] during demomap: one spectator directs every camera
 ```
 
 Files are written to `<userdir>/<dir>/<name>.sbd`. Roster userinfo redacts
@@ -636,6 +637,10 @@ SWEEP=1 tools/tests/tick_pacing/run.sh   # 6048-config clamp sweep
 - **[`docs/HITBOXES_AND_DECAPITATION.md`](docs/HITBOXES_AND_DECAPITATION.md)** —
   gore-zone damage scales, when a head is severed, and the Widowmaker
   hair-bolt-on hitbox quirk.
+- **[`docs/WINE_CPU.md`](docs/WINE_CPU.md)** — the Wine `SoF.exe` module-probe
+  CPU hot spot and the cached `Buddy_EngineModule()` fix.
+- **[`docs/DEMO_DIRECTOR.md`](docs/DEMO_DIRECTOR.md)** — the shared demomap
+  director (`svdemo_director`) and the hidden-POV helper note.
 - **SoF1 game SDK** (if you legally have it) — optional local reference only;
   place under `reference/engine/`. Not shipped in this repo and not compiled.
 

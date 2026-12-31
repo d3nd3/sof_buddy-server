@@ -40,6 +40,7 @@
 #include <string>
 #include <vector>
 #include <windows.h>
+#include "buddy_module.h"
 
 extern "C" HMODULE Buddy_GetGameDllHandle(void);
 
@@ -116,14 +117,6 @@ inline bool Readable(const void* p, unsigned len) {
     return !IsBadReadPtr(const_cast<void*>(p), len);
 }
 
-HMODULE ExeMod() {
-    if (HMODULE h = GetModuleHandleA("SoF.exe"))
-        return h;
-    if (HMODULE h = GetModuleHandleA("SoF-spsv.exe"))
-        return h;
-    return GetModuleHandleA(nullptr);
-}
-
 HMODULE GameMod() {
     if (HMODULE shim = GetModuleHandleA("gamex86.dll")) {
         using handle_fn = HMODULE (*)();
@@ -183,7 +176,7 @@ bool EdictInUse(const void* edict) {
 }
 
 void* SvsClientsPtr() {
-    HMODULE h = ExeMod();
+    HMODULE h = Buddy_EngineModule();
     if (!h || !IsValidModuleRva(h, kRvaSvsClients, sizeof(void*)))
         return nullptr;
     void* clients = *reinterpret_cast<void**>(reinterpret_cast<char*>(h) + kRvaSvsClients);
@@ -215,7 +208,7 @@ bool EngineCmdReady() {
 // Console command registration (same repoint-safe pattern as stufftext).
 // ---------------------------------------------------------------------------
 void** CmdFunctionsHead() {
-    HMODULE h = ExeMod();
+    HMODULE h = Buddy_EngineModule();
     if (!h)
         return nullptr;
     return reinterpret_cast<void**>(reinterpret_cast<char*>(h) + kRvaCmdFunctions);

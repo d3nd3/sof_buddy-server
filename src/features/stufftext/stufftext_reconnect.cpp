@@ -54,6 +54,7 @@
 #include "stufftext_reconnect_logic.h"
 #include "cvar.h"
 #include "buddy_import.h"
+#include "buddy_module.h"
 #include "generated_engine_pointers.h"
 #include "generated_registrations.h"
 #include "log.h"
@@ -139,14 +140,6 @@ inline bool IsExecutableCodeAddress(const void* ptr) {
     return (mbi.Protect & execMask) != 0;
 }
 
-HMODULE ExeMod() {
-    if (HMODULE h = GetModuleHandleA("SoF.exe"))
-        return h;
-    if (HMODULE h = GetModuleHandleA("SoF-spsv.exe"))
-        return h;
-    return GetModuleHandleA(nullptr);
-}
-
 HMODULE GameMod() {
     HMODULE h = nullptr;
     if (HMODULE shim = GetModuleHandleA("gamex86.dll")) {
@@ -182,7 +175,7 @@ bool IsValidModuleRva(HMODULE h, unsigned rva, unsigned size) {
 // Engine state access.
 // ---------------------------------------------------------------------------
 volatile uint8_t* AttractFlagPtr() {
-    HMODULE h = ExeMod();
+    HMODULE h = Buddy_EngineModule();
     if (!h || !IsValidModuleRva(h, kRvaAttractLoop, sizeof(uint8_t)))
         return nullptr;
     volatile uint8_t* p =
@@ -209,7 +202,7 @@ bool AttractSet(bool on) {
 }
 
 void* SvsClientsPtr() {
-    HMODULE h = ExeMod();
+    HMODULE h = Buddy_EngineModule();
     if (!h || !IsValidModuleRva(h, kRvaSvsClients, sizeof(void*)))
         return nullptr;
     void* clients = *reinterpret_cast<void**>(reinterpret_cast<char*>(h) + kRvaSvsClients);
@@ -225,7 +218,7 @@ void* SvsClientsPtr() {
 // false (leaving everything as found) on any mismatch.
 // ---------------------------------------------------------------------------
 uint8_t* RefusalCheckPtr() {
-    HMODULE h = ExeMod();
+    HMODULE h = Buddy_EngineModule();
     if (!h || !IsValidModuleRva(h, kRvaRefusalCheck, 2))
         return nullptr;
     uint8_t* p = reinterpret_cast<uint8_t*>(reinterpret_cast<char*>(h) + kRvaRefusalCheck);

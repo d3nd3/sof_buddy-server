@@ -28,6 +28,7 @@
 #include "sv_tracktime_logic.h"
 
 #include "buddy_import.h"
+#include "buddy_module.h"
 #include "generated_engine_pointers.h"
 #include "log.h"
 #include "tick_gate.h"
@@ -66,15 +67,6 @@ DWORD g_lastPublish = 0;
 // Memory validation (copied from ctf_spawn / stufftext - never dereference a
 // client pointer we have not proved points at committed, readable memory).
 // ---------------------------------------------------------------------------
-HMODULE ExeMod() {
-    // Resolve the engine by name, not via GetModuleHandleA(nullptr), which
-    // would hand back whatever executable hosts the process.
-    if (HMODULE h = GetModuleHandleA("SoF.exe"))
-        return h;
-    if (HMODULE h = GetModuleHandleA("SoF-spsv.exe"))
-        return h;
-    return nullptr;
-}
 
 bool IsSafeMemoryBlock(const void* ptr, std::size_t size) {
     auto addr = reinterpret_cast<std::uintptr_t>(ptr);
@@ -108,7 +100,7 @@ char* ClientsBase() {
     static char* cached = nullptr;
     if (cached)
         return cached;
-    HMODULE h = ExeMod();
+    HMODULE h = Buddy_EngineModule();
     if (!h || !IsSafeMemoryBlock(reinterpret_cast<char*>(h) + kRvaSvsClients, sizeof(void*)))
         return nullptr;
     void* clients = *reinterpret_cast<void**>(reinterpret_cast<char*>(h) + kRvaSvsClients);
@@ -470,7 +462,7 @@ constexpr unsigned kCmdNameOfs = 0x04;
 constexpr unsigned kCmdFuncOfs = 0x08;
 
 void** CmdFunctionsHead() {
-    HMODULE h = ExeMod();
+    HMODULE h = Buddy_EngineModule();
     if (!h)
         return nullptr;
     return reinterpret_cast<void**>(reinterpret_cast<char*>(h) + kRvaCmdFunctions);

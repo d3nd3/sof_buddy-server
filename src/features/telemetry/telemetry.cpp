@@ -10,6 +10,7 @@
 #include "cvar.h"
 
 #include "buddy_import.h"
+#include "buddy_module.h"
 #include "generated_detours.h"
 #include "generated_engine_pointers.h"
 #include "log.h"
@@ -246,19 +247,13 @@ ZoneBucket BucketForZone(int zone) {
     return kZoneTorso;
 }
 
-HMODULE ExeMod() {
-    if (HMODULE h = GetModuleHandleA("SoF.exe"))
-        return h;
-    return GetModuleHandleA("SoF-spsv.exe");
-}
-
 // Engine-side client state for a zero-based slot. Do not use gclient_t's
 // first field: that is player_state_t.pmove.pm_type (PM_NORMAL=0, PM_DEAD=3),
 // not a connection state.
 bool EngineClientSpawned(int slot0) {
     if (slot0 < 0 || slot0 >= kMaxClients)
         return false;
-    HMODULE h = ExeMod();
+    HMODULE h = Buddy_EngineModule();
     if (!IsValidModuleRva(h, kRvaSvsClients, sizeof(void*)))
         return false;
     char* clients = *reinterpret_cast<char**>(
@@ -280,7 +275,7 @@ bool SlotIp(int slot0, char* out, std::size_t cap) {
     out[0] = '\0';
     if (!EngineClientSpawned(slot0))
         return false;
-    HMODULE h = ExeMod();
+    HMODULE h = Buddy_EngineModule();
     if (!IsValidModuleRva(h, kRvaSvsClients, sizeof(void*)))
         return false;
     char* clients = *reinterpret_cast<char**>(
@@ -303,7 +298,7 @@ constexpr unsigned kCmdNameOfs = 0x04;
 constexpr unsigned kCmdFnOfs = 0x08;
 
 void** CmdFunctionsHead() {
-    HMODULE h = ExeMod();
+    HMODULE h = Buddy_EngineModule();
     if (!IsValidModuleRva(h, kRvaCmdFunctions, sizeof(void*)))
         return nullptr;
     return reinterpret_cast<void**>(reinterpret_cast<char*>(h) + kRvaCmdFunctions);

@@ -5,6 +5,7 @@
 #include "../../profiles/cvar.h"
 
 #include "log.h"
+#include "buddy_module.h"
 #include "../minigames_api.h"
 
 #include <cstring>
@@ -57,9 +58,7 @@ int CmpRow(const void* a, const void* b) {
 
 void Collect() {
     g_rowCount = 0;
-    HMODULE exe = GetModuleHandleA("SoF.exe");
-    if (!exe)
-        exe = GetModuleHandleA("SoF-spsv.exe");
+    HMODULE exe = Buddy_EngineModule();
     if (!exe)
         return;
     auto** head = reinterpret_cast<void**>(reinterpret_cast<char*>(exe) + kRvaCvarVars);

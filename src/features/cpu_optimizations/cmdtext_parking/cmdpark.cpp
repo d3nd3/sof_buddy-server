@@ -23,6 +23,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <windows.h>
+#include "buddy_module.h"
 
 namespace cmdpark {
 namespace {
@@ -92,14 +93,6 @@ constexpr unsigned kClientEntOfs = 0x298;
 constexpr unsigned kEdictClientOfs = 0x74;
 constexpr unsigned kGameClientPingOfs = 0xC8;
 constexpr int kClientConnected = 3;
-
-HMODULE CmdparkExeMod() {
-    if (HMODULE h = GetModuleHandleA("SoF.exe"))
-        return h;
-    if (HMODULE h = GetModuleHandleA("SoF-spsv.exe"))
-        return h;
-    return GetModuleHandleA(nullptr);
-}
 
 void EnsureReady() {
     if (g.ready || g.checked)
@@ -600,7 +593,7 @@ void FreePark() {
 void ApplyPingCredit() {
     if (g.pingCreditMs <= 0.0f || !g.ready || !g.cfg.enabled)
         return;
-    HMODULE exe = CmdparkExeMod();
+    HMODULE exe = Buddy_EngineModule();
     if (!exe)
         return;
     auto* clientsPtr = reinterpret_cast<void**>(reinterpret_cast<char*>(exe) + kRvaSvsClients);

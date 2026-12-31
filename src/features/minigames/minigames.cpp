@@ -37,6 +37,7 @@ extern void ttt_EnsureRegistered();
 
 #include "DetourXS/detourxs.h"
 #include "buddy_import.h"
+#include "buddy_module.h"
 #include "generated_detours.h"
 #include "generated_engine_pointers.h"
 #include "log.h"
@@ -163,14 +164,6 @@ struct PrevUserCmd {
 };
 PrevUserCmd g_prevCmd[kMgMaxSlots + 1] = {};
 
-HMODULE ExeMod() {
-    if (HMODULE h = GetModuleHandleA("SoF.exe"))
-        return h;
-    if (HMODULE h = GetModuleHandleA("SoF-spsv.exe"))
-        return h;
-    return GetModuleHandleA(nullptr);
-}
-
 bool Readable(const void* p, unsigned len) {
     return !IsBadReadPtr(const_cast<void*>(p), len);
 }
@@ -208,7 +201,7 @@ HMODULE GameMod() {
 char* SvClients() {
     if (g_svClients)
         return g_svClients;
-    HMODULE h = ExeMod();
+    HMODULE h = Buddy_EngineModule();
     if (!h || !Readable(reinterpret_cast<char*>(h) + kRvaSvClients, sizeof(void*)))
         return nullptr;
     char* clients = *reinterpret_cast<char**>(reinterpret_cast<char*>(h) + kRvaSvClients);
@@ -419,7 +412,7 @@ const char* CvarStr(void* cv) {
 }
 
 char* SvConfigstringsEarly() {
-    HMODULE h = ExeMod();
+    HMODULE h = Buddy_EngineModule();
     if (!h)
         return nullptr;
     constexpr unsigned kRva = 0x3A2374;
@@ -1212,7 +1205,7 @@ constexpr int kMaxGhoulFiles = 2048;
 constexpr int kMaxQpath = 64;
 
 char* SvConfigstrings() {
-    HMODULE h = ExeMod();
+    HMODULE h = Buddy_EngineModule();
     if (!h)
         return nullptr;
     char* base = reinterpret_cast<char*>(h) + kRvaSvConfigstrings;

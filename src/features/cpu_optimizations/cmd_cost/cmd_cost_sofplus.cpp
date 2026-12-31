@@ -5,6 +5,7 @@
 #include "func_analyze.h"
 #include "generated_engine_pointers.h"
 #include "log.h"
+#include "buddy_module.h"
 
 #include <algorithm>
 #include <cctype>
@@ -101,12 +102,6 @@ static bool ModRva(HMODULE h, unsigned rva, unsigned sz) {
     return rva + sz <= nt->OptionalHeader.SizeOfImage;
 }
 
-static HMODULE ExeMod() {
-    if (HMODULE h = GetModuleHandleA("SoF.exe")) return h;
-    if (HMODULE h = GetModuleHandleA("SoF-spsv.exe")) return h;
-    return GetModuleHandleA(nullptr);
-}
-
 static HMODULE SpsvMod() {
     if (HMODULE h = GetModuleHandleA("spsv.dll")) return h;
     if (HMODULE h = GetModuleHandleA("spsv-16.dll")) return h;
@@ -116,7 +111,7 @@ static HMODULE SpsvMod() {
 static bool Bind() {
     if (g.ok) return true;
     HMODULE spsv = SpsvMod();
-    HMODULE exe = ExeMod();
+    HMODULE exe = Buddy_EngineModule();
     if (!spsv || !exe) return false;
     if (!ModRva(spsv, kRvaSofplusTimer, sizeof(void*)) ||
         !ModRva(spsv, kRvaCurtimeSlot, sizeof(void*)) ||

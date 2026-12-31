@@ -159,6 +159,7 @@ that to about 17 KB/s. The default cap is 64 MiB (~40 minutes at 8 clients).
 | `svdemo_roster` | Force every slot's roster entry to be re-emitted next tick. |
 | `svdemo_demomap <name\|path.sbd>` | Enter demomap playback of a validated `.sbd` recording by name in the demo dir or explicit server-side path (map-change + resume rules in SPEC.md §5.1). |
 | `svdemo_demomap_stop` | Leave demomap state; clears the resume cvar. |
+| `svdemo_director [status#\|off]` | Name a live spectator (0-based `status` number) as the shared camera director; `off` releases everyone; no arg reports the current director. |
 
 Commands are server-console/rcon commands, registered at `GameDllLoaded`.
 `svdemo_start` refuses while another recording is active. During demomap,
@@ -167,8 +168,12 @@ players also get `svdemo_list`, `svdemo_pause/play`, `svdemo_ff/rw/goto`,
 `svdemo_download [slot|name]` in their client console (or as say words via
 the minigames seam); pressing `+use` also cycles each viewer's POV to the next
 recorded player present at the playhead (spectator-style; skipped while a
-minigame menu owns `+use`). `svdemo_pick` is console-only unless the server
-opts in with `_sofbuddy_svdemo_demomap_anyplayer 1`; see SPEC.md §5.4.
+minigame menu owns `+use`). While a director is active, every viewer follows
+the director's POV; only the director may use `+use`, POV or playback controls
+(other viewers get `the director has the camera`), and the director leaving or
+leaving spectator clears the role so every viewer returns to their own camera.
+`svdemo_pick` is console-only unless the server opts in with
+`_sofbuddy_svdemo_demomap_anyplayer 1`; see SPEC.md §5.4.
 `svdemo_download` generates a one-time, per-player `.dm2` and stufftexts that
 client the engine `download` for it. If the server changes to a map different
 from the playing demo's header map, playback stops and clears the resume cvar

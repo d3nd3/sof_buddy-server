@@ -4,6 +4,7 @@
 
 #include "generated_detours.h"
 #include "generated_engine_pointers.h"
+#include "buddy_module.h"
 
 #include <cstdint>
 #include <cstdlib>
@@ -16,17 +17,10 @@ constexpr unsigned kRvaCmdTextCursize = 0x23F830;
 constexpr unsigned kRvaCmdTextData = 0x23F828;
 constexpr unsigned kRvaCmdWait = 0x23F838;
 constexpr unsigned kRvaCbufQuotes = 0x243848;
-HMODULE ExeMod() {
-    if (HMODULE h = GetModuleHandleA("SoF.exe"))
-        return h;
-    if (HMODULE h = GetModuleHandleA("SoF-spsv.exe"))
-        return h;
-    return GetModuleHandleA(nullptr);
-}
 
 template <typename T>
 T* Rva(unsigned rva) {
-    HMODULE h = ExeMod();
+    HMODULE h = Buddy_EngineModule();
     return h ? reinterpret_cast<T*>(reinterpret_cast<char*>(h) + rva) : nullptr;
 }
 

@@ -150,6 +150,9 @@ map clears it and the resume cvar.
   while playing: `playhead_time += 100 ms * speed` (speed continuous,
   clamped 0.1–8). Pause freezes it. At the last frame: stop (default) or
   rewind to the first frame if `_sofbuddy_svdemo_demomap_loop 1`.
+- If a director is active (5.4), every viewer's camera uses that live
+  spectator's chosen POV instead of its own; per-viewer POV choices are kept
+  so releasing the director restores everyone's own camera.
 - Each server tick, after stock `ClientEndServerFrame` (the same Post hook
   the recorder captures from, so stamped state is exactly what the engine is
   about to send), for the frame at the playhead:
@@ -205,6 +208,14 @@ Pressing `+use` (rising edge, like spectator chase-next) also cycles that
 viewer's POV to the next recorded slot present at the playhead. The POV is
 per-viewer; the usercmd button is left intact so score/minigame paths still
 see it, and switching is skipped while a minigame menu owns `+use`.
+
+Server console/rcon `svdemo_director [<status#>|off]` names one live spectator
+(the 0-based `num` column from `status`) as director, clears the role, or
+reports the current director. While set, all viewers see the director's chosen
+POV; only the director may use `+use`, `svdemo_pov*` or the session controls,
+and other viewers receive `the director has the camera`. If the director
+leaves or is no longer a spectator, the role clears and every viewer returns
+to their own POV.
 
 Session commands outside demomap state are refused with a hint. `pick` by a
 player is allowed only when `_sofbuddy_svdemo_demomap_anyplayer 1`; the

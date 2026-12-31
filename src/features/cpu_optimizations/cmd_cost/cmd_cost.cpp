@@ -13,6 +13,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <windows.h>
+#include "buddy_module.h"
 
 #if !defined(_WIN32)
 #include <strings.h>
@@ -265,8 +266,7 @@ void Reset() {
 
 void BindEngine() {
     if (g.cmdHead) return;
-    HMODULE exe = GetModuleHandleA("SoF.exe");
-    if (!exe) exe = GetModuleHandleA("SoF-spsv.exe");
+    HMODULE exe = Buddy_EngineModule();
     if (!exe) return;
     auto* base = reinterpret_cast<char*>(exe);
     g.cmdHead = reinterpret_cast<void**>(base + kRvaCmdFunctions);
@@ -820,8 +820,7 @@ extern "C" void CMDCOST_CDECL cmdcost_slots_f() {
 namespace {
 
 void** CmdFunctionsHead() {
-    HMODULE exe = GetModuleHandleA("SoF.exe");
-    if (!exe) exe = GetModuleHandleA("SoF-spsv.exe");
+    HMODULE exe = Buddy_EngineModule();
     if (!exe) return nullptr;
     return reinterpret_cast<void**>(reinterpret_cast<char*>(exe) + cmdcost::kRvaCmdFunctions);
 }

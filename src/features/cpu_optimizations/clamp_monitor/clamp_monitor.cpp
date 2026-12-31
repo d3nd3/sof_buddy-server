@@ -28,6 +28,7 @@
 #include <cstdio>
 #include <ctime>
 #include <windows.h>
+#include "buddy_module.h"
 
 namespace {
 
@@ -88,18 +89,6 @@ struct EngineGlobals {
 EngineGlobals g_engine;
 bool g_engineResolved = false;
 
-HMODULE ExeMod() {
-    // The RVAs above were reverse-engineered from the retail engine image.
-    // Resolve it by name rather than via GetModuleHandleA(nullptr), which
-    // returns whatever executable happens to host the process. Both shipped
-    // engine binaries carry the same .text, so either name is correct.
-    if (HMODULE h = GetModuleHandleA("SoF.exe"))
-        return h;
-    if (HMODULE h = GetModuleHandleA("SoF-spsv.exe"))
-        return h;
-    return GetModuleHandleA(nullptr);
-}
-
 bool IsSafeMemoryBlock(const void* ptr, std::size_t size) {
     auto addr = reinterpret_cast<std::uintptr_t>(ptr);
     if (!ptr || size == 0 || addr + size < addr)
@@ -132,7 +121,7 @@ bool EngineGlobalsReady() {
         return g_engine.svTime != nullptr;
     g_engineResolved = true;
 
-    HMODULE h = ExeMod();
+    HMODULE h = Buddy_EngineModule();
     const bool ok = IsValidModuleRva(h, kRvaSvTime, sizeof(std::uint32_t)) &&
                     IsValidModuleRva(h, kRvaSvsRealtime, sizeof(std::uint32_t)) &&
                     IsValidModuleRva(h, kRvaSvState, sizeof(std::int32_t));

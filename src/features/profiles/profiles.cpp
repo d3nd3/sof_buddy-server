@@ -25,6 +25,7 @@
 #include "gamepark/gamepark.h"
 #include "stats/stats.h"
 #include "buddy_import.h"
+#include "buddy_module.h"
 #include "generated_detours.h"
 #include "generated_engine_pointers.h"
 #include "log.h"
@@ -107,14 +108,6 @@ inline bool IsExecutableCodeAddress(const void* ptr) {
 
 inline bool Readable(const void* p, unsigned len) {
     return !IsBadReadPtr(const_cast<void*>(p), len);
-}
-
-HMODULE ExeMod() {
-    if (HMODULE h = GetModuleHandleA("SoF.exe"))
-        return h;
-    if (HMODULE h = GetModuleHandleA("SoF-spsv.exe"))
-        return h;
-    return GetModuleHandleA(nullptr);
 }
 
 HMODULE GameMod() {
@@ -277,7 +270,7 @@ std::string UserinfoTeamRedBlue(const char* userinfo) {
 // Console command registration (repoint-safe, same as stufftext/clsv).
 // ---------------------------------------------------------------------------
 void** CmdFunctionsHead() {
-    HMODULE h = ExeMod();
+    HMODULE h = Buddy_EngineModule();
     if (!h)
         return nullptr;
     return reinterpret_cast<void**>(reinterpret_cast<char*>(h) + kRvaCmdFunctions);

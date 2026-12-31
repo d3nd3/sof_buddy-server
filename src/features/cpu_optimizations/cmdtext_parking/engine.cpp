@@ -5,20 +5,13 @@
 
 #include <cstddef>
 #include <windows.h>
+#include "buddy_module.h"
 
 namespace cmdpark {
 namespace {
 
 EngineGlobals g_engine;
 bool g_resolved = false;
-
-HMODULE ExeMod() {
-    if (HMODULE h = GetModuleHandleA("SoF.exe"))
-        return h;
-    if (HMODULE h = GetModuleHandleA("SoF-spsv.exe"))
-        return h;
-    return GetModuleHandleA(nullptr);
-}
 
 bool IsSafeMemoryBlock(const void* ptr, std::size_t size) {
     auto addr = reinterpret_cast<std::uintptr_t>(ptr);
@@ -52,7 +45,7 @@ bool EngineReady() {
         return g_engine.svsRealtime != nullptr;
     g_resolved = true;
 
-    HMODULE exe = ExeMod();
+    HMODULE exe = Buddy_EngineModule();
     if (!exe ||
         !IsValidModuleRva(exe, kRvaSvState, sizeof(std::int32_t)) ||
         !IsValidModuleRva(exe, kRvaSvTime, sizeof(std::uint32_t)) ||

@@ -13,6 +13,7 @@
 #include <cstddef>
 #include <cstring>
 #include <windows.h>
+#include "buddy_module.h"
 
 #if defined(_WIN32)
 #define CPUOPTSTATUS_CDECL __cdecl
@@ -148,8 +149,7 @@ constexpr unsigned kCmdNameOfs = 0x04;
 constexpr unsigned kCmdFnOfs = 0x08;
 
 void** CmdFunctionsHead() {
-    HMODULE exe = GetModuleHandleA("SoF.exe");
-    if (!exe) exe = GetModuleHandleA("SoF-spsv.exe");
+    HMODULE exe = Buddy_EngineModule();
     if (!exe) return nullptr;
     return reinterpret_cast<void**>(reinterpret_cast<char*>(exe) + kRvaCmdFunctions);
 }

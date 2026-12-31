@@ -167,8 +167,9 @@ as a measured positive and costs the next person a week.
 ## Addresses
 
 All in `SoF.exe` / `SoF-spsv.exe`, base `0x20000000`, declared in
-`detours.yaml` as **absolute** addresses — `SofExe` RVA resolution goes through
-`GetModuleHandleA("SoF.exe")`, which is NULL on a `SoF-spsv.exe` server.
+`detours.yaml` as **absolute** addresses. `SofExe` module resolution uses the
+cached `Buddy_EngineModule()` helper (`include/buddy_module.h`), which handles
+both executable names without per-call Wine file probes.
 
 - `Cbuf_InsertText`  `0x200181D0` (overridden)
 - `Cbuf_AddText`     `0x20018180` (read only; the cheap sibling)

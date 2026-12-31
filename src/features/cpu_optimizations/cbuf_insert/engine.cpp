@@ -4,20 +4,13 @@
 
 #include <cstddef>
 #include <windows.h>
+#include "buddy_module.h"
 
 namespace cbufinsert {
 namespace {
 
 EngineGlobals g_engine;
 bool g_resolved = false;
-
-HMODULE ExeMod() {
-    if (HMODULE h = GetModuleHandleA("SoF.exe"))
-        return h;
-    if (HMODULE h = GetModuleHandleA("SoF-spsv.exe"))
-        return h;
-    return GetModuleHandleA(nullptr);
-}
 
 bool IsSafeMemoryBlock(const void* ptr, std::size_t size) {
     auto addr = reinterpret_cast<std::uintptr_t>(ptr);
@@ -51,7 +44,7 @@ bool EngineReady() {
         return g_engine.cursize != nullptr;
     g_resolved = true;
 
-    HMODULE exe = ExeMod();
+    HMODULE exe = Buddy_EngineModule();
     if (!exe ||
         !IsValidModuleRva(exe, kRvaCmdTextData, sizeof(void*)) ||
         !IsValidModuleRva(exe, kRvaCmdTextMaxsize, sizeof(std::int32_t)) ||
