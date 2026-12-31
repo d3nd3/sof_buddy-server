@@ -201,6 +201,11 @@ to that player only (`Buddy_ClientPrintf`). Chat is never consumed.
 | `svdemo_now` | Viewer: demo, position, speed, POV |
 | `svdemo_download [slot\|name]` | Viewer: generate `.dm2` export (section 6) |
 
+Pressing `+use` (rising edge, like spectator chase-next) also cycles that
+viewer's POV to the next recorded slot present at the playhead. The POV is
+per-viewer; the usercmd button is left intact so score/minigame paths still
+see it, and switching is skipped while a minigame menu owns `+use`.
+
 Session commands outside demomap state are refused with a hint. `pick` by a
 player is allowed only when `_sofbuddy_svdemo_demomap_anyplayer 1`; the
 default is `0` (console-only), so a normal match cannot be map-switched or

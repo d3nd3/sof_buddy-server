@@ -16,7 +16,8 @@ spectator/limbo/test clients do not publish empty replays. `svdemo_demomap
 <name|path.sbd>` plays a validated `.sbd` recording directly (an explicit
 server-side path for the server console, or a name in the demo directory)
 back to connected clients as a shared watch-party (list, pick, pause, ff,
-rewind, goto, speed and POV controls; chat untouched), and
+rewind, goto, speed and per-viewer POV controls, including `+use` to cycle to
+the next recorded player like spectator chase-next; chat untouched), and
 `svdemo_download [slot|name]` exports a stock `.dm2` of one recorded player
 from the optional packet side-channel (`_sofbuddy_svdemo_packets 1`) as a
 one-time per-player download. Roster userinfo redacts `team_red_blue` and

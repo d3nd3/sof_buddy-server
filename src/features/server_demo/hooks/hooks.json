@@ -4,5 +4,11 @@
     "callback": "ServerDemo_ClientEndServerFramePost",
     "phase": "Post",
     "priority": 0
+  },
+  {
+    "function": "SV_ClientThink",
+    "callback": "ServerDemo_ClientThinkPre",
+    "phase": "Pre",
+    "priority": 10
   }
 ]

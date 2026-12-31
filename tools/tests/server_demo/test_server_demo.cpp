@@ -6,6 +6,7 @@
 
 #include "server_demo_format.h"
 #include "demo_index.h"
+#include "demo_input_logic.h"
 #include "demo_path_logic.h"
 #include "dm2_export.h"
 
@@ -357,6 +358,25 @@ static void test_demo_path_logic() {
     CHECK(!svdemo::IsSafePlayingRef("dir/\"bad.sbd"), "path: quote rejected");
     CHECK(!svdemo::IsSafePlayingRef("dir/bad\n.sbd"), "path: newline rejected");
     CHECK(!svdemo::IsSafePlayingRef(""), "path: empty rejected");
+}
+
+static void test_demo_input_logic() {
+    bool held = false;
+    CHECK(!svdemo::UsePressed(0, &held) && !held, "input: idle");
+    CHECK(svdemo::UsePressed(2, &held) && held, "input: use press edge");
+    CHECK(!svdemo::UsePressed(2, &held) && held, "input: use hold no repeat");
+    CHECK(!svdemo::UsePressed(0, &held) && !held, "input: use release");
+    CHECK(svdemo::UsePressed(3, &held) && held, "input: use+attack edge");
+    CHECK(!svdemo::UsePressed(2, nullptr), "input: null state");
+
+    const std::vector<int> slots = {2, 5, 9};
+    CHECK(svdemo::CycledSlot(slots, 2, 1) == 5, "cycle: next");
+    CHECK(svdemo::CycledSlot(slots, 9, 1) == 2, "cycle: next wraps");
+    CHECK(svdemo::CycledSlot(slots, 2, -1) == 9, "cycle: prev wraps");
+    CHECK(svdemo::CycledSlot(slots, 5, -1) == 2, "cycle: prev");
+    CHECK(svdemo::CycledSlot(slots, 7, 1) == 5, "cycle: absent next");
+    CHECK(svdemo::CycledSlot(slots, 7, -1) == 9, "cycle: absent prev");
+    CHECK(svdemo::CycledSlot({}, 1, 1) == 0, "cycle: empty");
 }
 
 static void test_structure_sizes() {
@@ -733,6 +753,7 @@ static void test_dm2_export() {
 
 int main() {
     test_demo_path_logic();
+    test_demo_input_logic();
     test_structure_sizes();
     test_header_roundtrip();
     test_client_frame_roundtrip();

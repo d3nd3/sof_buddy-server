@@ -165,8 +165,10 @@ Commands are server-console/rcon commands, registered at `GameDllLoaded`.
 players also get `svdemo_list`, `svdemo_pause/play`, `svdemo_ff/rw/goto`,
 `svdemo_speed`, `svdemo_pov[_next|_prev]`, `svdemo_now` and
 `svdemo_download [slot|name]` in their client console (or as say words via
-the minigames seam); `svdemo_pick` is console-only unless the server opts in
-with `_sofbuddy_svdemo_demomap_anyplayer 1`; see SPEC.md §5.4.
+the minigames seam); pressing `+use` also cycles each viewer's POV to the next
+recorded player present at the playhead (spectator-style; skipped while a
+minigame menu owns `+use`). `svdemo_pick` is console-only unless the server
+opts in with `_sofbuddy_svdemo_demomap_anyplayer 1`; see SPEC.md §5.4.
 `svdemo_download` generates a one-time, per-player `.dm2` and stufftexts that
 client the engine `download` for it. If the server changes to a map different
 from the playing demo's header map, playback stops and clears the resume cvar

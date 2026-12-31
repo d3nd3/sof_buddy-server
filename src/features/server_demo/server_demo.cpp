@@ -34,8 +34,12 @@
 #include "server_demo.h"
 #include "server_demo_format.h"
 #include "demo_index.h"
+#include "demo_input_logic.h"
 #include "demo_path_logic.h"
 #include "dm2_export.h"
+#ifdef SOF_FEATURE_MINIGAMES
+#include "../minigames/minigames_api.h"
+#endif
 
 #include "buddy_import.h"
 #include "generated_detours.h"
@@ -112,6 +116,8 @@ constexpr int kCmdFnOfs = 0x08;
 constexpr unsigned kEngineClientNetchanOfs = 0x526C;
 constexpr unsigned kEngineClientMessageOfs = 0x52B4;
 constexpr unsigned kEngineClientReliableLenOfs = 0x92B8;
+constexpr unsigned kUcmdButtonsOfs = 1;  // usercmd_t.buttons (q_shared.h)
+constexpr unsigned char kMaxPendingPovSwitches = 8;
 constexpr unsigned kSzDataOfs = 0x04;
 constexpr unsigned kSzCursizeOfs = 0x0C;
 constexpr int kCsConnected = 2;  // client_state_t >= cs_connected captures signon
@@ -431,6 +437,13 @@ struct PlaybackState {
 
 PlaybackState g_play;
 int g_pov_slot1[kMaxClients + 1] = {};  // per-viewer POV (1-based slot, 0 = auto)
+bool g_useHeld[kMaxClients + 1] = {};
+unsigned char g_povSwitchPending[kMaxClients + 1] = {};
+
+void ClearPovInputState() {
+    std::memset(g_useHeld, 0, sizeof(g_useHeld));
+    std::memset(g_povSwitchPending, 0, sizeof(g_povSwitchPending));
+}
 
 struct ExportCapability {
     std::string serve_path;  // userdir-relative path the client downloads
@@ -653,6 +666,27 @@ bool EngineClientSpawned(int slot0, bool* known) {
         *known = true;
     return *reinterpret_cast<const int*>(client + kEngineClientStateOfs) ==
            kEngineClientStateSpawned;
+}
+
+int SlotFromEngineClient(void* client) {
+    if (!client)
+        return 0;
+    HMODULE h = ExeMod();
+    if (!IsValidModuleRva(h, kRvaSvsClients, sizeof(void*)))
+        return 0;
+    char* clients = *reinterpret_cast<char**>(
+        reinterpret_cast<char*>(h) + kRvaSvsClients);
+    if (!IsSafeMemoryBlock(clients, 1))
+        return 0;
+    const auto base = reinterpret_cast<std::uintptr_t>(clients);
+    const auto addr = reinterpret_cast<std::uintptr_t>(client);
+    if (addr < base)
+        return 0;
+    const auto off = addr - base;
+    if (off % kEngineClientStride != 0)
+        return 0;
+    const int slot = static_cast<int>(off / kEngineClientStride) + 1;
+    return slot >= 1 && slot <= MaxClients() ? slot : 0;
 }
 
 bool IsLivePlayer(void* ent, void* client, int slot) {
@@ -1343,6 +1377,7 @@ void UnloadDemo() {
     g_play.pending_map.clear();
     g_play.pending_from_map.clear();
     g_play.pending_from_explicit = false;
+    ClearPovInputState();
 }
 
 void LogConfigstringCheck() {
@@ -1503,6 +1538,30 @@ int AutoPovSlot(int entry_idx) {
     return 0;
 }
 
+int ViewerPovSlot(int viewer_slot1) {
+    if (viewer_slot1 < 1 || viewer_slot1 > kMaxClients)
+        return AutoPovSlot(PlayheadEntryIndex());
+    const int pov = g_pov_slot1[viewer_slot1];
+    return pov >= 1 ? pov : AutoPovSlot(PlayheadEntryIndex());
+}
+
+int CycleViewerPov(int viewer_slot, int step) {
+    if (viewer_slot < 1 || viewer_slot > kMaxClients)
+        return 0;
+    const std::vector<svdemo::ClientFrame>* group = GroupAt(PlayheadEntryIndex());
+    if (!group || group->empty())
+        return 0;
+    std::vector<int> slots;
+    slots.reserve(group->size());
+    for (const svdemo::ClientFrame& cf : *group)
+        slots.push_back(cf.slot);
+    const int next = svdemo::CycledSlot(slots, ViewerPovSlot(viewer_slot), step);
+    if (next < 1)
+        return 0;
+    g_pov_slot1[viewer_slot] = next;
+    return next;
+}
+
 // Stamp one viewer's camera from its POV slot's recorded frame. Weapon/Gun
 // pointer fields stay live; only view-relevant fields are copied.
 void StampCamera(void* ent) {
@@ -1535,6 +1594,18 @@ void StampCamera(void* ent) {
     std::memcpy(dst + 164, srcp + 164, 32); // stats[16] (HUD)
 }
 
+void ApplyPovButtonSwitches(void* ent) {
+    const int slot = SlotForEnt(ent);
+    if (slot < 1 || slot > kMaxClients)
+        return;
+    const unsigned char pending = g_povSwitchPending[slot];
+    if (pending == 0)
+        return;
+    g_povSwitchPending[slot] = 0;
+    for (unsigned char i = 0; i < pending; ++i)
+        CycleViewerPov(slot, 1);
+}
+
 // One demomap tick for this client frame. Returns true when demomap owns
 // the tick (caller skips recording).
 bool PlaybackPost(void* ent) {
@@ -1559,6 +1630,7 @@ bool PlaybackPost(void* ent) {
         g_play.tick_init = true;
         StampGhosts();
     }
+    ApplyPovButtonSwitches(ent);
     StampCamera(ent);
     return true;
 }
@@ -1993,13 +2065,6 @@ int ResolvePovArg(const std::string& arg, std::uint32_t at_frame) {
     return 0;
 }
 
-int ViewerPovSlot(int viewer_slot1) {
-    if (viewer_slot1 < 1 || viewer_slot1 > kMaxClients)
-        return AutoPovSlot(PlayheadEntryIndex());
-    const int pov = g_pov_slot1[viewer_slot1];
-    return pov >= 1 ? pov : AutoPovSlot(PlayheadEntryIndex());
-}
-
 bool DemomapClientCommand(void* ent, const std::vector<std::string>& args) {
     if (args.empty())
         return false;
@@ -2127,26 +2192,11 @@ bool DemomapClientCommand(void* ent, const std::vector<std::string>& args) {
                         LatestRosterName(slot, cur_frame).c_str(), slot);
         }
     } else if (verb == "svdemo_pov_next" || verb == "svdemo_pov_prev") {
-        const std::vector<svdemo::ClientFrame>* group = GroupAt(PlayheadEntryIndex());
-        if (!group || group->empty() || viewer_slot < 1) {
+        const int step = verb == "svdemo_pov_next" ? 1 : -1;
+        const int slot = CycleViewerPov(viewer_slot, step);
+        if (slot < 1) {
             ClientReply(ent, "[svdemo] no recorded players at this point\n");
         } else {
-            std::vector<int> slots;
-            for (const svdemo::ClientFrame& cf : *group)
-                slots.push_back(cf.slot);
-            const int current = ViewerPovSlot(viewer_slot);
-            int pos = 0;
-            for (int i = 0; i < static_cast<int>(slots.size()); ++i)
-                if (slots[static_cast<std::size_t>(i)] == current)
-                    pos = i;
-            const int step = verb == "svdemo_pov_next" ? 1 : -1;
-            int next = pos + step;
-            if (next < 0)
-                next = static_cast<int>(slots.size()) - 1;
-            if (next >= static_cast<int>(slots.size()))
-                next = 0;
-            const int slot = slots[static_cast<std::size_t>(next)];
-            g_pov_slot1[viewer_slot] = slot;
             ClientReply(ent, "[svdemo] POV: %s (slot %d)\n",
                         LatestRosterName(slot, cur_frame).c_str(), slot);
         }
@@ -2254,6 +2304,7 @@ void ServerDemo_OnGameDllLoaded(void* gameExport) {
     g_cvMaxClients = nullptr;
     g_shuttingDown = false;
     g_detachShutdown = false;
+    ClearPovInputState();
     g_userdir.clear();
     g_gamedir.clear();
     g_serverName.clear();
@@ -2400,6 +2451,30 @@ void ServerDemo_ClientEndServerFramePost(void* ent) {
     }
 
     CaptureClient(ent);
+}
+
+// SV_ClientThink Pre: +use cycles this viewer's demomap POV (spectator-style).
+// Leave the usercmd button intact so score/minigame paths still see it; skip
+// switching while a minigame menu owns +use for navigation.
+void ServerDemo_ClientThinkPre(void*& client, void*& cmd) {
+    if (!g_play.active || g_rec.active || !client || !cmd)
+        return;
+    const int slot = SlotFromEngineClient(client);
+    if (slot < 1)
+        return;
+    if (!IsSafeMemoryBlock(cmd, kUcmdButtonsOfs + 1))
+        return;
+    const unsigned char buttons = *reinterpret_cast<const unsigned char*>(
+        static_cast<const char*>(cmd) + kUcmdButtonsOfs);
+    if (!svdemo::UsePressed(buttons, &g_useHeld[slot]))
+        return;
+#ifdef SOF_FEATURE_MINIGAMES
+    if (MgMinigameTabOpen(slot))
+        return;
+#endif
+    unsigned char& pending = g_povSwitchPending[slot];
+    if (pending < kMaxPendingPovSwitches)
+        ++pending;
 }
 
 extern "C" void __cdecl svdemo_Start_f() {
