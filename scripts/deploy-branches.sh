@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Build the three deployment branches, upload each gamex86.dll to the matching
-# game server, and restart the shared service:
+# game server, and restart each server's service:
 #
 #   master       -> winserver1/Base/gamex86.dll  (stable features)
 #   unstable     -> winserver2/Base/gamex86.dll  (stable + unstable)
@@ -11,7 +11,8 @@
 #   2. builds each branch in a temporary detached worktree,
 #   3. backs up the current DLL and uploads the new one,
 #   4. verifies the remote checksum,
-#   5. restarts sof_winserver1 (which controls all three servers).
+#   5. restarts sof_winserver1.service, sof_winserver2.service, and
+#      sof_winserver3.service.
 #
 # The detached worktrees are removed when the script exits. Build output stays
 # in build/branches/<branch>/.
@@ -28,7 +29,8 @@
 #   PYTHON3                 Python with PyYAML (default: /usr/bin/python3)
 #   SOFPLUS_CURSOR_RULES    command catalog repo
 #                           (default: ../sofplus-cursor-rules)
-#   SERVICE_PREFIX          systemd unit prefix (default: sof_)
+#   SERVICE_PREFIX          systemd unit prefix for winserver1..3.service
+#                           (default: sof_)
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -59,7 +61,10 @@ BUILD_TYPE="${BUILD_TYPE:-Release}"
 PYTHON3="${PYTHON3:-/usr/bin/python3}"
 RULES_DIR="${SOFPLUS_CURSOR_RULES:-$ROOT/../sofplus-cursor-rules}"
 SERVICE_PREFIX="${SERVICE_PREFIX:-sof_}"
-RESTART_SERVICE="${SERVICE_PREFIX}winserver1"
+RESTART_SERVICES=()
+for server in "${SERVERS[@]}"; do
+  RESTART_SERVICES+=("${SERVICE_PREFIX}${server}.service")
+done
 WORKTREE_ROOT="$ROOT/.worktrees"
 BUILD_ROOT="$ROOT/build/branches"
 
@@ -70,7 +75,8 @@ usage() {
 Usage: scripts/deploy-branches.sh
 
 Fetches origin, builds master/unstable/experimental, backs up and uploads each
-gamex86.dll to the matching winserver directory, then restarts sof_winserver1.
+gamex86.dll to the matching winserver directory, then restarts
+sof_winserver1.service, sof_winserver2.service, and sof_winserver3.service.
 EOF
   exit "${1:-1}"
 }
@@ -276,21 +282,27 @@ for i in "${!sel_branches[@]}"; do
 done
 
 echo
-echo "==> Restarting $RESTART_SERVICE (controls all servers)..."
+echo "==> Restarting ${RESTART_SERVICES[*]}..."
+restart_args=""
+for service in "${RESTART_SERVICES[@]}"; do
+  restart_args+=" $(shell_quote "$service")"
+done
 if [[ -t 0 ]]; then
   # Allocate a remote TTY so sudo can prompt for the password.
-  if ! ssh -t "$REMOTE_HOST" "sudo systemctl restart $(shell_quote "$RESTART_SERVICE")"; then
-    die "failed to restart $RESTART_SERVICE"
+  if ! ssh -t "$REMOTE_HOST" "sudo systemctl restart$restart_args"; then
+    die "failed to restart ${RESTART_SERVICES[*]}"
   fi
 else
   # No local TTY (CI/pipe): sudo cannot prompt.
-  if ! ssh "$REMOTE_HOST" "sudo -n systemctl restart $(shell_quote "$RESTART_SERVICE")"; then
-    die "failed to restart $RESTART_SERVICE (run from a terminal to enter the sudo password, or configure passwordless sudo)"
+  if ! ssh "$REMOTE_HOST" "sudo -n systemctl restart$restart_args"; then
+    die "failed to restart ${RESTART_SERVICES[*]} (run from a terminal to enter the sudo password, or configure passwordless sudo)"
   fi
 fi
-if ! ssh "$REMOTE_HOST" "systemctl is-active --quiet $(shell_quote "$RESTART_SERVICE")"; then
-  die "$RESTART_SERVICE is not active after restart"
-fi
+for service in "${RESTART_SERVICES[@]}"; do
+  if ! ssh "$REMOTE_HOST" "systemctl is-active --quiet $(shell_quote "$service")"; then
+    die "$service is not active after restart"
+  fi
+done
 
 echo
 echo "==> Installed artifacts on $REMOTE_HOST"

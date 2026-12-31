@@ -595,7 +595,8 @@ git push origin master unstable experimental
 
 `scripts/deploy-branches.sh` has no options: it fetches origin, builds each
 branch in a temporary worktree with the matching profile, backs up and uploads
-the DLLs, verifies the remote checksums, restarts the shared server service,
+the DLLs, verifies the remote checksums, restarts the per-server services
+(`sof_winserver1.service`, `sof_winserver2.service`, `sof_winserver3.service`),
 and removes the temporary worktrees on exit.
 It refuses a branch that predates the tier/profile system, because such a
 branch would silently ignore `SOF_BUDDY_PROFILE` and deploy the old default
