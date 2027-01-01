@@ -61,8 +61,8 @@ Shots and hits are only counted while the switch is on.
 All pellets of a shotgun shot lie inside one `FireServer`.
 
 **Only** for persons, and only knife, both pistols, machine pistol, assault
-rifle, sniper, shotgun and machine gun (`attacks_e` 1, 3 to 7, 11, 12). Not for
-bots, thrown knives, slugs, grenades, rockets, flames and microwave.
+rifle, sniper, shotgun, machine gun and microwave gun (`attacks_e` 1, 3 to 7,
+11, 12, 16, 17). Not for bots, thrown knives, slugs, grenades, rockets and flames.
 
 ## What it does not do
 

@@ -282,8 +282,8 @@ inline bool Relink(Link* node, Link* prev, Link* next) {
 // ---------------------------------------------------------------------------
 
 /** attacks_e of the game: knife, both pistols, machine pistol, assault rifle,
- *  sniper, shotgun, machine gun. Thrown knife, slugs, rockets, grenades, flames
- *  and microwave fly or spread by themselves and stay as they are. */
+ *  sniper, shotgun, machine gun, microwave gun. Thrown knife, slugs, rockets,
+ *  grenades and flames fly or spread by themselves and stay as they are. */
 inline bool HitsAtOnce(int attack) {
     switch (attack) {
     case 1:
@@ -294,6 +294,8 @@ inline bool HitsAtOnce(int attack) {
     case 7:
     case 11:
     case 12:
+    case 16:  // the microwave gun, both attacks
+    case 17:
         return true;
     default:
         return false;

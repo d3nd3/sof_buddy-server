@@ -217,7 +217,7 @@ int main() {
     Ping();
     Turns();
     Bits();
-    CHECK(HitsAtOnce(11) && !HitsAtOnce(2) && !HitsAtOnce(9) && !HitsAtOnce(14) && !HitsAtOnce(0));
+    CHECK(HitsAtOnce(11) && !HitsAtOnce(2) && !HitsAtOnce(9) && !HitsAtOnce(14) && !HitsAtOnce(0) && HitsAtOnce(16) && HitsAtOnce(17) && !HitsAtOnce(18));
     std::printf(g_bad ? "%d checks FAILED\n" : "all checks passed\n", g_bad);
     return g_bad ? 1 : 0;
 }
