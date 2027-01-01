@@ -496,6 +496,37 @@ functions:
       - type: int
         name: a7
 
+  # FireServer / AltfireServer(sharedEdict_t*, edict_t*, inven_c*): one shot of a
+  # player's weapon, aim included. player.dll calls them through the pisv table
+  # (filled at gamex86+0xBA04B). Each ends in one CWorldWeapons::attack.
+  - name: FireServer
+    module: GameDll
+    identifier: "0x106640"
+    return_type: void
+    calling_convention: __cdecl
+    detour_len: 0
+    params:
+      - type: void*
+        name: shared
+      - type: void*
+        name: ent
+      - type: void*
+        name: inventory
+
+  - name: AltfireServer
+    module: GameDll
+    identifier: "0x106890"
+    return_type: void
+    calling_convention: __cdecl
+    detour_len: 0
+    params:
+      - type: void*
+        name: shared
+      - type: void*
+        name: ent
+      - type: void*
+        name: inventory
+
   # Universal damage entry point. Damage and knockback are ints; penetrate and
   # absorb are floats. Keep the argument count/order identical to the 12
   # pushes at every call site (targ, inflictor, attacker, dir, point, normal,

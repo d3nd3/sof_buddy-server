@@ -70,7 +70,7 @@ The code is shared; only the profile changes. `SOF_BUDDY_PROFILE=...` or
 |---|---|---|
 | stable | Production-safe, well-scoped | `stufftext`, `print_guard`, `sv_tracktime`, `clsv_pipe`, `minigames`, `profiles`, `skinteam_quiet` |
 | unstable | Behaviour-changing, still moving | `cpu_optimizations`, `reliable_defer`, `ctf_spawn`, `server_demo`, `telemetry` |
-| experimental | Deep engine/gameplay changes with unpredictable side effects | — (none currently) |
+| experimental | Deep engine/gameplay changes with unpredictable side effects | `lag_compensation` (off until `_sofbuddy_unlag 1`) |
 
 `unstable` features are deliberately **disabled on master**; `experimental`
 features are also **disabled on unstable**. The `cpu_optimizations` bundle
@@ -626,6 +626,7 @@ tools/tests/print_guard/run.sh
 tools/tests/tictactoe/run.sh
 tools/tests/sv_tracktime/run.sh
 tools/tests/server_demo/run.sh
+tools/tests/lag_compensation/run.sh
 
 SWEEP=1 tools/tests/tick_pacing/run.sh   # 6048-config clamp sweep
 ```

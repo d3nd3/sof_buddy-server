@@ -105,6 +105,14 @@ features:
     tier: unstable
 
   # ---------------------------------------------------------------------------
+  # experimental
+  # ---------------------------------------------------------------------------
+  # Puts the other players back to where the shooter saw them, for one shot.
+  # Off until `_sofbuddy_unlag 1`. Uses game offsets of retail gamex86.
+  lag_compensation:
+    tier: experimental
+
+  # ---------------------------------------------------------------------------
   # dev
   # ---------------------------------------------------------------------------
   # Template feature, never shipped automatically.
