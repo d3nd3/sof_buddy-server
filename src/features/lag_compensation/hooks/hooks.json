@@ -1,0 +1,11 @@
+[
+  { "function": "FireServer", "callback": "LagComp_FirePre", "phase": "Pre", "priority": 0 },
+  { "function": "FireServer", "callback": "LagComp_FirePost", "phase": "Post", "priority": 0 },
+  { "function": "AltfireServer", "callback": "LagComp_AltfirePre", "phase": "Pre", "priority": 0 },
+  { "function": "AltfireServer", "callback": "LagComp_AltfirePost", "phase": "Post", "priority": 0 },
+  { "function": "t_damage", "callback": "LagComp_DamagePre", "phase": "Pre", "priority": 20 },
+  { "function": "t_damage", "callback": "LagComp_DamagePost", "phase": "Post", "priority": 0 },
+  { "function": "PutClientInServer", "callback": "LagComp_SpawnPost", "phase": "Post", "priority": 0 },
+  { "function": "SV_ClientThink", "callback": "LagComp_ClientThinkPre", "phase": "Pre", "priority": 0 },
+  { "function": "SV_Frame", "callback": "LagComp_SvFramePost", "phase": "Post", "priority": 0 }
+]
