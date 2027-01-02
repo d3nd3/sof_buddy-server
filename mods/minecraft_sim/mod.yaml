@@ -1,0 +1,21 @@
+id: minecraft_sim
+name: Minecraft Simulator
+version: 1.0.0
+api: 1
+description: A tiny server-side Minecraft-style voxel world in WASM with terrain, trees, water, sand, HUD map and commands.
+entry: mod.wasm
+memory_mb: 8
+enabled: true
+permissions:
+  - log
+  - print
+  - events
+  - timers
+  - storage
+  - commands
+  - entities
+  - cvar
+cvars:
+  - key: tick_ms
+    default: "1500"
+    flags: archive

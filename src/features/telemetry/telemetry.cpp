@@ -2208,6 +2208,7 @@ void CtfBaseTouchImpl(void* self, void* other, void* plane, void* surf,
         return;
     if (!self || !other) {
         original(self, other, plane, surf);
+        detour_ctf_base_touch::GetManager().DispatchPost(self, other, plane, surf);
         return;
     }
 
@@ -2217,6 +2218,9 @@ void CtfBaseTouchImpl(void* self, void* other, void* plane, void* surf,
     const bool havePlayer = slot >= 0 && SnapshotSlot(slot, true, &p);
 
     original(self, other, plane, surf);
+    // The override replaces the generated stub; keep shared Post observers
+    // (including the runtime mod loader's flag_touch event) working.
+    detour_ctf_base_touch::GetManager().DispatchPost(self, other, plane, surf);
 
     if (before == 0 || !havePlayer || p.team == 0 || p.team == before)
         return;

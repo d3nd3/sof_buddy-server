@@ -1,0 +1,3 @@
+# mod_loader
+
+Runtime WASM mod loader built on the vendored wasm3 interpreter. It discovers `mods/<id>/mod.yaml` folders under the server userdir, validates manifests, resolves dependencies and conflicts, and runs each mod in its own sandboxed WASM runtime with bounded linear memory, a loop/time budget, a flat C-style host ABI (`buddy.*` imports), namespaced cvars/storage, game events, timers, and a `sofbuddy_mod <id> <command>` console dispatcher. It never lets mods install detours or touch engine addresses; failures are isolated per mod and repeated runtime errors suspend that mod. Admin commands `sofbuddy_mods list` and `sofbuddy_mods reload` inspect and reload the set.

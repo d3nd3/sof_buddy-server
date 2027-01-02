@@ -1,0 +1,8 @@
+[
+  "Cmd_AddCommand",
+  "Cmd_RemoveCommand",
+  "Cmd_Argc",
+  "Cmd_Argv",
+  "Z_Malloc_Call",
+  "Z_Free_Call"
+]

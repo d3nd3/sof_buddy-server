@@ -73,6 +73,11 @@ features:
   skinteam_quiet:
     tier: stable
 
+  # Runtime WASM mod loader: mods/<id>/mod.yaml + mod.wasm, sandboxed per mod
+  # with namespaced cvars/storage, events, timers and admin reload commands.
+  mod_loader:
+    tier: stable
+
   # ---------------------------------------------------------------------------
   # unstable
   # ---------------------------------------------------------------------------

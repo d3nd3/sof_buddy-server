@@ -108,6 +108,18 @@ void Buddy_SetEngineCvarValue(const char* var_name, float value) {
         f(var_name, value);
 }
 
+// gi.cvar_variablevalue — slot 92 (0x170), read-only lookup by name.
+using variablevalue_fn = float (*)(const char*);
+
+float Buddy_GetCvarValue(const char* var_name, float default_val) {
+    if (!var_name || !var_name[0])
+        return default_val;
+    auto f = ResolveGiSlot<variablevalue_fn>(92u, "cvar_variablevalue");
+    if (!f)
+        return default_val;
+    return f(var_name);
+}
+
 // gi.bprintf — slot 12 (0x30), variadic broadcast.
 using bprintf_fn = void (*)(int, const char*, ...);
 

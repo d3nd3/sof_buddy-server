@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(sof_buddy-server CXX)
+project(sof_buddy-server C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -151,6 +151,34 @@ set(SHIM_SOURCES
     third_party/DetourXS/detourxs.cpp
 )
 
+# Vendored wasm3 (MIT). Built only when mod_loader is part of the profile.
+set(SOF_BUDDY_EXTRA_LIBS "")
+if("mod_loader" IN_LIST ENABLED_FEATURES)
+    set(WASM3_SOURCES
+        third_party/wasm3/src/m3_bind.c
+        third_party/wasm3/src/m3_code.c
+        third_party/wasm3/src/m3_compile.c
+        third_party/wasm3/src/m3_core.c
+        third_party/wasm3/src/m3_emit.c
+        third_party/wasm3/src/m3_env.c
+        third_party/wasm3/src/m3_exec.c
+        third_party/wasm3/src/m3_function.c
+        third_party/wasm3/src/m3_info.c
+        third_party/wasm3/src/m3_module.c
+        third_party/wasm3/src/m3_parse.c
+    )
+    add_library(wasm3 STATIC ${WASM3_SOURCES})
+    target_include_directories(wasm3 PUBLIC
+        "${CMAKE_CURRENT_SOURCE_DIR}/third_party/wasm3/src"
+    )
+    target_compile_definitions(wasm3 PRIVATE d_m3MaxLinearMemoryPages=1024)
+    target_compile_options(wasm3 PRIVATE -w)
+    if(CMAKE_BUILD_TYPE STREQUAL "Debug")
+        target_compile_options(wasm3 PRIVATE -ggdb3 -gdwarf-4)
+    endif()
+    list(APPEND SOF_BUDDY_EXTRA_LIBS wasm3)
+endif()
+
 add_library(gamex86 SHARED
     ${SHIM_SOURCES}
     ${FEATURE_SOURCES}
@@ -175,6 +203,7 @@ target_include_directories(gamex86 PRIVATE
 )
 
 target_link_libraries(gamex86 PRIVATE
+    ${SOF_BUDDY_EXTRA_LIBS}
     kernel32
     user32
     gdi32

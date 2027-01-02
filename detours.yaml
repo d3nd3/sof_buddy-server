@@ -640,6 +640,29 @@ functions:
   # through *these*, not through this DLL's own statically linked CRT: blocks
   # outlive our detours (spsv reloads this DLL), and the engine's restored
   # Z_Free would hand them to the engine's free().
+  # Alias names for pointer-only callers that must still invoke whatever is
+  # installed at the canonical address (including the unstable zpool override,
+  # which consumes the Z_Malloc/Z_Free names in the generator).
+  - name: Z_Malloc_Call
+    module: SofExe
+    identifier: "0x2001F120"
+    return_type: void*
+    calling_convention: __cdecl
+    detour_len: 0
+    params:
+      - type: int
+        name: size
+
+  - name: Z_Free_Call
+    module: SofExe
+    identifier: "0x2001EBC0"
+    return_type: void
+    calling_convention: __cdecl
+    detour_len: 0
+    params:
+      - type: void*
+        name: ptr
+
   - name: EngineMalloc
     module: SofExe
     identifier: "0x200FABFE"
@@ -701,6 +724,16 @@ functions:
         name: cmd_name
       - type: void*
         name: function
+
+  - name: Cmd_RemoveCommand
+    module: SofExe
+    identifier: "0x200191E0"
+    return_type: void
+    calling_convention: __cdecl
+    detour_len: 0
+    params:
+      - type: char*
+        name: cmd_name
 
   - name: Cmd_Argc
     module: SofExe

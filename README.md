@@ -68,7 +68,7 @@ The code is shared; only the profile changes. `SOF_BUDDY_PROFILE=...` or
 
 | Tier | Meaning | Features |
 |---|---|---|
-| stable | Production-safe, well-scoped | `stufftext`, `print_guard`, `sv_tracktime`, `clsv_pipe`, `minigames`, `profiles`, `skinteam_quiet` |
+| stable | Production-safe, well-scoped | `stufftext`, `print_guard`, `sv_tracktime`, `clsv_pipe`, `minigames`, `profiles`, `skinteam_quiet`, `mod_loader` |
 | unstable | Behaviour-changing, still moving | `cpu_optimizations`, `reliable_defer`, `ctf_spawn`, `server_demo`, `telemetry` |
 | experimental | Deep engine/gameplay changes with unpredictable side effects | — (none currently) |
 
@@ -110,6 +110,8 @@ every build with its full feature list and descriptions:
 | `_sofbuddy_svdemo_interval` | `1` | live | `ARCHIVE` | Record every Nth server frame (1 = every tick) |
 | `_sofbuddy_svdemo_max_mb` | `64` | live | `ARCHIVE` | Per-file size cap; `0` = unlimited |
 | `_sofbuddy_svdemo_dir` | `demos` | live | `ARCHIVE` | Directory under the engine userdir |
+| `_sofbuddy_mods` | `1` | live | `ARCHIVE` | Runtime WASM mod loader master switch (`mods/<id>/mod.yaml`) |
+| `_sofbuddy_mods_dir` | `mods` | load/reload | `ARCHIVE` | Mods directory under the engine userdir |
 | `_sofbuddy_example_enabled` | `1` | live | — | Template feature, for developers. Not built by default |
 
 The `cpu_optimizations` rows (`_sofbuddy_cpuopt`, `_sofbuddy_cmdpark*`,
@@ -122,6 +124,22 @@ The `cpu_optimizations` rows (`_sofbuddy_cpuopt`, `_sofbuddy_cmdpark*`,
 active when built in. `_sofbuddy_cmdcost` is opt-in; handlers are only patched
 while live timing is enabled (`1`), and spin/bench never leaves wraps installed.
 set `1` to time handlers without touching tick pacing.
+
+---
+
+### Runtime mods — `mod_loader`
+
+Server-side mods live in `<userdir>/mods/<id>/` (`mod.yaml` + `mod.wasm`).
+Each mod runs in its own sandboxed **WASM** runtime (wasm3) with bounded
+linear memory, a time budget, namespaced cvars (`_sofm_<encoded-id>__<encoded-key>`),
+per-mod storage and named game events. Mods cannot install detours or touch
+engine addresses; the host ABI is a flat C-style interface importable from
+Rust, C/C++, Zig or WAT.
+
+- Admin: `sofbuddy_mods list`, `sofbuddy_mods reload`
+- Mod commands: `sofbuddy_mod <id> <name> [args...]`
+- Guide and example: [`mods/MOD_GUIDELINES.md`](mods/MOD_GUIDELINES.md),
+  [`mods/example_hello/`](mods/example_hello/) (`mod.wat` + `mod.wasm`)
 
 ---
 

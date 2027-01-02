@@ -1,0 +1,24 @@
+id: example_hello
+name: Example Hello
+version: 1.0.0
+api: 1
+description: Minimal WASM mod demonstrating cvars, storage, timers, events and a console command.
+entry: mod.wasm
+memory_mb: 8
+enabled: true
+permissions:
+  - log
+  - print
+  - cvar
+  - events
+  - timers
+  - storage
+  - commands
+  - entities
+cvars:
+  - key: interval
+    default: "60"
+    flags: archive
+  - key: broadcast_enabled
+    default: "1"
+    flags: archive

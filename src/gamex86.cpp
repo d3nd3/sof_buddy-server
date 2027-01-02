@@ -74,6 +74,10 @@ extern "C" void Telemetry_Shutdown(void);
 extern "C" void Telemetry_ShutdownDetach(void);
 extern "C" void Telemetry_OnSpawnEntities(const char* mapname);
 #endif
+#ifdef SOF_FEATURE_MOD_LOADER
+extern "C" void Mods_Shutdown(void);
+extern "C" void Mods_ShutdownDetach(void);
+#endif
 
 static HMODULE g_hShim = nullptr;
 static HMODULE g_hGameDll = nullptr;
@@ -103,6 +107,9 @@ static void __cdecl ShimGameShutdown()
 #endif
 #ifdef SOF_FEATURE_TELEMETRY
 	Telemetry_Shutdown();
+#endif
+#ifdef SOF_FEATURE_MOD_LOADER
+	Mods_Shutdown();
 #endif
 	if (stock)
 		stock();
@@ -541,6 +548,9 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID)
 #endif
 #ifdef SOF_FEATURE_TELEMETRY
 		Telemetry_ShutdownDetach();
+#endif
+#ifdef SOF_FEATURE_MOD_LOADER
+		Mods_ShutdownDetach();
 #endif
 		g_hGameDll = nullptr;
 		g_pfnGetGameAPI = nullptr;

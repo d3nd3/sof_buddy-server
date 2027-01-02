@@ -1,0 +1,44 @@
+[
+  {
+    "function": "SV_Frame",
+    "callback": "modloader_SvFramePost",
+    "phase": "Post",
+    "priority": 50
+  },
+  {
+    "function": "ClientBegin",
+    "callback": "modloader_ClientBeginPost",
+    "phase": "Post",
+    "priority": 0
+  },
+  {
+    "function": "ClientUserinfoChanged",
+    "callback": "modloader_ClientUserinfoPost",
+    "phase": "Post",
+    "priority": 0
+  },
+  {
+    "function": "ClientDisconnect",
+    "callback": "modloader_ClientDisconnectPost",
+    "phase": "Post",
+    "priority": 0
+  },
+  {
+    "function": "PutClientInServer",
+    "callback": "modloader_PutClientInServerPost",
+    "phase": "Post",
+    "priority": 0
+  },
+  {
+    "function": "player_die",
+    "callback": "modloader_PlayerDiePost",
+    "phase": "Post",
+    "priority": 0
+  },
+  {
+    "function": "ctf_base_touch",
+    "callback": "modloader_FlagTouchPost",
+    "phase": "Post",
+    "priority": 0
+  }
+]

@@ -1,0 +1,8 @@
+[
+  {
+    "hook": "GameDllLoaded",
+    "callback": "modloader_OnGameDllLoaded",
+    "priority": -100,
+    "phase": "Post"
+  }
+]

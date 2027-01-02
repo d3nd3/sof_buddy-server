@@ -19,6 +19,11 @@ void* Buddy_GetEngineCvar(const char* var_name, const char* value, int flags, vo
  *  cvars write cvar_t.value (+0x18) directly instead (see clamp_monitor). */
 void Buddy_SetEngineCvarValue(const char* var_name, float value);
 
+/** gi.cvar_variablevalue (slot 92): read a numeric cvar by name without
+ *  creating it. Returns default_val when unavailable. Safe to call on any
+ *  path (read-only lookup). */
+float Buddy_GetCvarValue(const char* var_name, float default_val);
+
 /** gi.bprintf (slot 12): broadcast printf to all connected clients. */
 void Buddy_BroadcastPrintf(int print_level, const char* fmt, ...) __attribute__((format(printf, 2, 3)));
 
